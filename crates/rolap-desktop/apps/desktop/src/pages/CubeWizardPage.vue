@@ -119,7 +119,7 @@ onMounted(() => {
           variant="outline"
           size="sm"
           class="h-7 gap-1.5 whitespace-nowrap px-2.5 text-xs"
-          @click="router.push('/xmla')"
+          @click="router.push({ path: '/xmla', query: { tab: 'connections' } })"
         >
           <Server class="h-3.5 w-3.5" />
           Connect Excel / MCP

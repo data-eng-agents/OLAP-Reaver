@@ -319,6 +319,100 @@ pub struct LoggingSettings {
     pub dir: Option<String>,
 }
 
+/// One Query Console tab stored in `OlapAssist.yaml` (`T-WORKSPACE-PERSIST-01`).
+///
+/// Transient execution state (`result`, `error`, `running`, `cancelled`) and
+/// credentials are never persisted here.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct WorkspaceTabEntry {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub mdx: String,
+    #[serde(default)]
+    pub last_executed_mdx: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executed_at: Option<i64>,
+}
+
+/// One saved query entry stored in `OlapAssist.yaml` (`T-WORKSPACE-PERSIST-01`).
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct SavedQueryEntry {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub mdx: String,
+    #[serde(default)]
+    pub database: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+/// Persisted Query Console tabs & saved queries (`T-WORKSPACE-PERSIST-01`).
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct WorkspaceSettings {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tabs: Vec<WorkspaceTabEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_tab_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub saved_queries: Vec<SavedQueryEntry>,
+}
+
+impl WorkspaceSettings {
+    /// Returns true when the workspace has no tabs, active tab, or saved queries.
+    pub fn is_empty(&self) -> bool {
+        self.tabs.is_empty() && self.active_tab_id.is_none() && self.saved_queries.is_empty()
+    }
+
+    /// Normalize IDs, cap retention bounds (max 50 tabs, max 500 saved queries),
+    /// scrub credential patterns, and ensure `active_tab_id` stays valid.
+    pub fn sanitize(&mut self) {
+        self.tabs.retain(|t| !t.id.trim().is_empty());
+        if self.tabs.len() > 50 {
+            self.tabs.truncate(50);
+        }
+        for tab in &mut self.tabs {
+            tab.id = tab.id.trim().chars().take(120).collect();
+            tab.title = if tab.title.trim().is_empty() {
+                "Query".to_string()
+            } else {
+                tab.title.trim().chars().take(120).collect()
+            };
+            tab.mdx = rolap_logging::redact_connection_string(&tab.mdx);
+            tab.last_executed_mdx =
+                rolap_logging::redact_connection_string(&tab.last_executed_mdx);
+        }
+
+        self.saved_queries
+            .retain(|q| !q.id.trim().is_empty() && !q.mdx.trim().is_empty());
+        if self.saved_queries.len() > 500 {
+            self.saved_queries.truncate(500);
+        }
+        for saved in &mut self.saved_queries {
+            saved.id = saved.id.trim().chars().take(120).collect();
+            saved.name = if saved.name.trim().is_empty() {
+                "Saved Query".to_string()
+            } else {
+                saved.name.trim().chars().take(120).collect()
+            };
+            saved.mdx = rolap_logging::redact_connection_string(&saved.mdx);
+            saved.database = saved.database.trim().chars().take(120).collect();
+        }
+
+        let valid_active = self
+            .active_tab_id
+            .as_deref()
+            .filter(|id| self.tabs.iter().any(|t| t.id == *id))
+            .map(str::to_string);
+        self.active_tab_id = valid_active.or_else(|| self.tabs.first().map(|t| t.id.clone()));
+    }
+}
+
 /// Top-level OlapAssist.yaml structure.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 pub struct AssistConfig {
@@ -336,6 +430,9 @@ pub struct AssistConfig {
     /// Active database name (enterprise: user-selectable; free: first entry).
     #[serde(default)]
     pub active: Option<String>,
+    /// Non-secret Query Console tabs and saved queries (`T-WORKSPACE-PERSIST-01`).
+    #[serde(default, skip_serializing_if = "WorkspaceSettings::is_empty")]
+    pub workspace: WorkspaceSettings,
 }
 
 /// Where a password was put when the user saved it.
@@ -404,9 +501,21 @@ impl AssistConfig {
     /// edit *before* saving: `save()` calls this, and a mutation that only fails
     /// at save time has already been applied to `AppState`.
     pub(crate) fn validate(&self) -> Result<(), String> {
-        const SUPPORTED_TYPES: [&str; 5] =
-            ["clickhouse", "starrocks", "doris", "iceberg_rest", "duckdb"];
-        const FORBIDDEN_OPTION_SECRET_KEYS: [&str; 7] = [
+        const SUPPORTED_TYPES: [&str; 12] = [
+            "clickhouse",
+            "starrocks",
+            "doris",
+            "iceberg_rest",
+            "duckdb",
+            "postgres",
+            "snowflake",
+            "bigquery",
+            "databricks",
+            "trino",
+            "flight_sql",
+            "adbc",
+        ];
+        const FORBIDDEN_OPTION_SECRET_KEYS: [&str; 11] = [
             "password",
             "secret",
             "s3_secret_key",
@@ -414,6 +523,10 @@ impl AssistConfig {
             "token",
             "access_token",
             "aws_secret_access_key",
+            "private_key_pem",
+            "oauth_client_secret",
+            "pat_token",
+            "service_account_json",
         ];
 
         if self.databases.is_empty() {
@@ -857,16 +970,65 @@ active: analytics
     fn unsupported_backend_is_an_error() {
         let yaml = r#"
 databases:
-  - name: pg
-    type: postgres
+  - name: legacy
+    type: legacy_oracle
     host: localhost
-    port: 5432
+    port: 1521
     user: u
     password: p
     database: d
 "#;
         let cfg: AssistConfig = serde_yaml::from_str(yaml).unwrap();
         assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn cloud_warehouse_and_universal_backends_validate_and_block_raw_secrets() {
+        for kind in [
+            "postgres",
+            "snowflake",
+            "bigquery",
+            "databricks",
+            "trino",
+            "flight_sql",
+            "adbc",
+        ] {
+            let yaml = format!(
+                r#"
+databases:
+  - name: wh_{kind}
+    type: {kind}
+    host: warehouse.internal
+    port: 443
+    user: bi_ro
+    password: env:WH_PASSWORD
+    database: analytics
+    options:
+      auth_mode: oauth_m2m
+      oauth_client_secret_ref: env:WH_OAUTH_SECRET
+"#
+            );
+            let cfg: AssistConfig = serde_yaml::from_str(&yaml).unwrap();
+            assert!(
+                cfg.validate().is_ok(),
+                "{kind} should validate cleanly with env: secret references"
+            );
+        }
+
+        let bad_secret = r#"
+databases:
+  - name: bad_dbx
+    type: databricks
+    host: adb-123.azuredatabricks.net
+    port: 443
+    user: token
+    database: main
+    options:
+      pat_token: dapi-raw-secret
+"#;
+        let bad_cfg: AssistConfig = serde_yaml::from_str(bad_secret).unwrap();
+        let err = bad_cfg.validate().unwrap_err();
+        assert!(err.contains("pat_token"), "{err}");
     }
 
     #[test]
@@ -1207,5 +1369,63 @@ databases:
         assert!(!db.keeps_password_in_config());
         assert_eq!(db.credential_storage_mode(), "env");
         assert_eq!(db.env_password_var(), Some("CH_PASS"));
+    }
+
+    #[test]
+    fn workspace_settings_round_trip_and_skip_when_empty() {
+        let cfg: AssistConfig = serde_yaml::from_str(YAML_FREE).unwrap();
+        assert!(cfg.workspace.is_empty());
+        let empty_yaml = serde_yaml::to_string(&cfg).unwrap();
+        assert!(
+            !empty_yaml.contains("workspace:"),
+            "empty workspace must omit workspace section:\n{empty_yaml}"
+        );
+
+        let mut with_ws = cfg;
+        with_ws.workspace = WorkspaceSettings {
+            tabs: vec![WorkspaceTabEntry {
+                id: "tab-1".to_string(),
+                title: "Revenue".to_string(),
+                mdx: "SELECT {[Measures].[Unit Sales]} ON COLUMNS FROM [Sales]".to_string(),
+                last_executed_mdx: String::new(),
+                executed_at: Some(1_734_000_000),
+            }],
+            active_tab_id: Some("tab-1".to_string()),
+            saved_queries: vec![SavedQueryEntry {
+                id: "sq-1".to_string(),
+                name: "Monthly Revenue".to_string(),
+                mdx: "SELECT {[Measures].[Store Sales]} ON COLUMNS FROM [Sales]".to_string(),
+                database: "foodmart".to_string(),
+                pinned: true,
+                created_at: 100,
+                updated_at: 200,
+            }],
+        };
+        with_ws.workspace.sanitize();
+        let text = serde_yaml::to_string(&with_ws).unwrap();
+        assert!(text.contains("workspace:"), "{text}");
+        let parsed: AssistConfig = serde_yaml::from_str(&text).unwrap();
+        assert_eq!(parsed.workspace, with_ws.workspace);
+    }
+
+    #[test]
+    fn workspace_sanitizes_bounds_and_active_tab() {
+        let mut ws = WorkspaceSettings {
+            tabs: (0..60)
+                .map(|i| WorkspaceTabEntry {
+                    id: format!("tab-{i}"),
+                    title: String::new(),
+                    mdx: format!("SELECT {i} FROM [Sales]"),
+                    last_executed_mdx: String::new(),
+                    executed_at: None,
+                })
+                .collect(),
+            active_tab_id: Some("deleted-tab".to_string()),
+            saved_queries: vec![],
+        };
+        ws.sanitize();
+        assert_eq!(ws.tabs.len(), 50);
+        assert_eq!(ws.tabs[0].title, "Query");
+        assert_eq!(ws.active_tab_id.as_deref(), Some("tab-0"));
     }
 }

@@ -11,8 +11,10 @@ serde = { workspace = true }
 tracing = { workspace = true }
 async-trait = { workspace = true }
 arrow = { workspace = true }
+arrow-flight = { workspace = true, features = ["flight-sql"] }
 tokio = { workspace = true }
 futures-util = "0.3"
+tonic = { version = "0.14", features = ["transport", "tls-aws-lc"] }
 clickhouse-arrow = { workspace = true }
 adbc_core = { workspace = true }
 adbc_driver_manager = { workspace = true }

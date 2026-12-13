@@ -1859,30 +1859,15 @@ fn empty_rowset_schema(request_type: &str) -> Option<String> {
             ("TABLE_SCHEMA", "string"),
             ("TABLE_NAME", "string"),
             ("COLUMN_NAME", "string"),
-            ("COLUMN_GUID", "string"),
-            ("COLUMN_PROPID", "unsignedInt"),
             ("ORDINAL_POSITION", "unsignedInt"),
-            ("COLUMN_HASDEFAULT", "boolean"),
-            ("COLUMN_DEFAULT", "string"),
+            ("COLUMN_HAS_DEFAULT", "boolean"),
             ("COLUMN_FLAGS", "unsignedInt"),
             ("IS_NULLABLE", "boolean"),
             ("DATA_TYPE", "unsignedShort"),
-            ("TYPE_GUID", "string"),
             ("CHARACTER_MAXIMUM_LENGTH", "unsignedInt"),
             ("CHARACTER_OCTET_LENGTH", "unsignedInt"),
             ("NUMERIC_PRECISION", "unsignedShort"),
             ("NUMERIC_SCALE", "short"),
-            ("DATETIME_PRECISION", "unsignedInt"),
-            ("CHARACTER_SET_CATALOG", "string"),
-            ("CHARACTER_SET_SCHEMA", "string"),
-            ("CHARACTER_SET_NAME", "string"),
-            ("COLLATION_CATALOG", "string"),
-            ("COLLATION_SCHEMA", "string"),
-            ("COLLATION_NAME", "string"),
-            ("DOMAIN_CATALOG", "string"),
-            ("DOMAIN_SCHEMA", "string"),
-            ("DOMAIN_NAME", "string"),
-            ("DESCRIPTION", "string"),
         ],
         "DBSCHEMA_PROVIDER_TYPES" => vec![
             ("DATA_TYPE", "unsignedShort"),
@@ -4111,6 +4096,23 @@ mod tests {
         "AuthenticationMode",
     ];
 
+    /// `DBSCHEMA_COLUMNS`, column for column, as eMondrian serves it (13 columns).
+    const ORACLE_DBSCHEMA_COLUMNS: [&str; 13] = [
+        "TABLE_CATALOG",
+        "TABLE_SCHEMA",
+        "TABLE_NAME",
+        "COLUMN_NAME",
+        "ORDINAL_POSITION",
+        "COLUMN_HAS_DEFAULT",
+        "COLUMN_FLAGS",
+        "IS_NULLABLE",
+        "DATA_TYPE",
+        "CHARACTER_MAXIMUM_LENGTH",
+        "CHARACTER_OCTET_LENGTH",
+        "NUMERIC_PRECISION",
+        "NUMERIC_SCALE",
+    ];
+
     /// The `sql:field` names of a served rowset's outermost
     /// `xsd:complexType name="row"` sequence, in declaration order.
     ///
@@ -4338,6 +4340,23 @@ mod tests {
             &ORACLE_MEASUREGROUP_DIMENSION_COLUMNS,
             "MDSCHEMA_MEASUREGROUP_DIMENSIONS",
         );
+    }
+
+    #[tokio::test]
+    async fn dbschema_columns_matches_oracle_13_columns() {
+        let xml = rowset_mc(&model(), "DBSCHEMA_COLUMNS", &[])
+            .await
+            .unwrap();
+        let cols = declared_columns(&xml);
+        assert_eq!(
+            cols,
+            ORACLE_DBSCHEMA_COLUMNS
+                .iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>(),
+            "DBSCHEMA_COLUMNS must declare exact 13 oracle columns with COLUMN_HAS_DEFAULT"
+        );
+        assert!(!xml.contains("<row>"), "{xml}");
     }
 
     #[tokio::test]

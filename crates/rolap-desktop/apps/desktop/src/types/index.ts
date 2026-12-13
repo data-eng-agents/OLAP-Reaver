@@ -1,4 +1,16 @@
-export type DbType = 'clickhouse' | 'starrocks' | 'doris' | 'iceberg_rest' | 'duckdb'
+export type DbType =
+  | 'clickhouse'
+  | 'starrocks'
+  | 'doris'
+  | 'iceberg_rest'
+  | 'duckdb'
+  | 'postgres'
+  | 'snowflake'
+  | 'bigquery'
+  | 'databricks'
+  | 'trino'
+  | 'flight_sql'
+  | 'adbc'
 
 export interface DatabaseConfig {
   name: string

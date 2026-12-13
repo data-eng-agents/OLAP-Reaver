@@ -28,17 +28,58 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Scaffold a new rolap project (config + example schema).
-    Init,
-    /// Start the rolap server.
-    Start,
-    /// Stop the running rolap server.
-    Stop,
-    /// Show server status.
-    Status,
-    /// Run control-plane schema migrations.
-    Migrate,
-    /// Manage data source connections.
+    /// Scaffold a new rolap project (rolap.toml + starter sales_cube.yaml).
+    Init {
+        /// Target workspace directory (defaults to current directory).
+        #[arg(long, default_value = ".")]
+        dir: String,
+        /// Overwrite existing rolap.toml and starter schema files.
+        #[arg(long)]
+        force: bool,
+        /// Output format (text or json).
+        #[arg(long, short = 'o', value_enum, default_value = "text")]
+        output: OutputFormat,
+    },
+    /// Start the rolap-server process (delegates to `rolap-server run`).
+    Start {
+        /// Optional path to rolap.toml.
+        #[arg(long)]
+        config: Option<String>,
+        /// Optional bind address override (defaults to 127.0.0.1:8081).
+        #[arg(long)]
+        bind: Option<String>,
+        /// Run server in background and record PID under ~/.olap-assist/rolap-server.pid.
+        #[arg(long)]
+        background: bool,
+    },
+    /// Stop a background rolap-server process started with `rolap start --background`.
+    Stop {
+        /// Optional path to PID file (defaults to ~/.olap-assist/rolap-server.pid).
+        #[arg(long)]
+        pid_file: Option<String>,
+    },
+    /// Show running rolap-server health and capability status.
+    Status {
+        /// Running server base URL.
+        #[arg(long, default_value = "http://127.0.0.1:8081")]
+        server: String,
+        /// Optional bearer token (or ROLAP_TOKEN env).
+        #[arg(long)]
+        token: Option<String>,
+        /// Output format (text or json).
+        #[arg(long, short = 'o', value_enum, default_value = "text")]
+        output: OutputFormat,
+    },
+    /// Run idempotent control-plane schema migrations (Turso embedded DB).
+    Migrate {
+        /// Path to embedded Turso database file (defaults to ROLAP_DB_PATH or ./rolap.db).
+        #[arg(long)]
+        db_path: Option<String>,
+        /// Output format (text or json).
+        #[arg(long, short = 'o', value_enum, default_value = "text")]
+        output: OutputFormat,
+    },
+    /// Manage data source connections in rolap.toml or via running control plane.
     Datasource {
         #[command(subcommand)]
         action: DatasourceAction,
@@ -70,7 +111,7 @@ enum Command {
         #[arg(long, short = 'o', value_enum, default_value = "text")]
         output: OutputFormat,
     },
-    /// License management.
+    /// License management (offline Ed25519 `.lic` tokens & structured activation keys).
     License {
         #[command(subcommand)]
         action: LicenseAction,
@@ -94,9 +135,48 @@ enum Command {
 
 #[derive(Subcommand)]
 enum DatasourceAction {
-    Add,
-    List,
-    Test,
+    /// Register a new secret-free [[datasources]] entry in rolap.toml (uses env:/keychain: refs).
+    Add {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        kind: String,
+        #[arg(long)]
+        endpoint: String,
+        #[arg(long, default_value = "")]
+        database: String,
+        #[arg(long, default_value = "")]
+        username: String,
+        /// Credential indirection reference (must begin with `env:` or `keychain:`).
+        #[arg(long)]
+        password_ref: Option<String>,
+        #[arg(long, default_value = "rolap.toml")]
+        config: String,
+    },
+    /// List configured datasources in rolap.toml or on a live server.
+    List {
+        #[arg(long, default_value = "rolap.toml")]
+        config: String,
+        #[arg(long)]
+        server: Option<String>,
+        #[arg(long)]
+        token: Option<String>,
+        #[arg(long, short = 'o', value_enum, default_value = "text")]
+        output: OutputFormat,
+    },
+    /// Probe datasource TCP / server connectivity cleanly.
+    Test {
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, default_value = "rolap.toml")]
+        config: String,
+        #[arg(long)]
+        server: Option<String>,
+        #[arg(long)]
+        token: Option<String>,
+        #[arg(long, short = 'o', value_enum, default_value = "text")]
+        output: OutputFormat,
+    },
 }
 
 #[derive(Subcommand)]
@@ -147,10 +227,40 @@ enum CubeAction {
 
 #[derive(Subcommand)]
 enum LicenseAction {
-    Activate { key: String },
-    Request,
-    Import { file: String },
-    Status,
+    /// Activate a structured key (OLAP-PRO-...) or offline Ed25519 OLAP1 token.
+    Activate {
+        key: String,
+        #[arg(long)]
+        licensed_to: Option<String>,
+        #[arg(long)]
+        seats: Option<u32>,
+        #[arg(long, short = 'o', value_enum, default_value = "text")]
+        output: OutputFormat,
+    },
+    /// Generate a secret-free installation fingerprint JSON for air-gapped licensing.
+    Request {
+        #[arg(long, default_value = "")]
+        org: String,
+        #[arg(long)]
+        output_file: Option<String>,
+    },
+    /// Import and activate a signed `.lic` JSON or `OLAP1.` token file.
+    Import {
+        file: String,
+        #[arg(long)]
+        licensed_to: Option<String>,
+        #[arg(long, short = 'o', value_enum, default_value = "text")]
+        output: OutputFormat,
+    },
+    /// Show current offline/server edition, status, and expiration summary.
+    Status {
+        #[arg(long)]
+        server: Option<String>,
+        #[arg(long)]
+        token: Option<String>,
+        #[arg(long, short = 'o', value_enum, default_value = "text")]
+        output: OutputFormat,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -224,15 +334,87 @@ async fn main() -> ExitCode {
 
 async fn dispatch(cli: Cli) -> anyhow::Result<ExitCode> {
     match cli.command {
-        Command::Init => anyhow::bail!("rolap init is not yet implemented"),
-        Command::Start => anyhow::bail!("rolap start is not yet implemented"),
-        Command::Stop => anyhow::bail!("rolap stop is not yet implemented"),
-        Command::Status => anyhow::bail!("rolap status is not yet implemented"),
-        Command::Migrate => anyhow::bail!("rolap migrate is not yet implemented"),
-        Command::Datasource { .. } => anyhow::bail!("rolap datasource is not yet implemented"),
-        Command::License { .. } => {
-            anyhow::bail!("rolap license is not yet implemented (see docs/LICENSING.md)")
+        Command::Init { dir, force, output } => run_init(Path::new(&dir), force, output),
+        Command::Start {
+            config,
+            bind,
+            background,
+        } => run_start(config.as_deref(), bind.as_deref(), background),
+        Command::Stop { pid_file } => run_stop(pid_file.as_deref()),
+        Command::Status {
+            server,
+            token,
+            output,
+        } => run_status(&server, token.as_deref(), output).await,
+        Command::Migrate { db_path, output } => {
+            run_migrate(db_path.as_deref(), output).await
         }
+        Command::Datasource { action } => match action {
+            DatasourceAction::Add {
+                name,
+                kind,
+                endpoint,
+                database,
+                username,
+                password_ref,
+                config,
+            } => run_datasource_add(
+                Path::new(&config),
+                &name,
+                &kind,
+                &endpoint,
+                &database,
+                &username,
+                password_ref.as_deref(),
+            ),
+            DatasourceAction::List {
+                config,
+                server,
+                token,
+                output,
+            } => run_datasource_list(
+                Path::new(&config),
+                server.as_deref(),
+                token.as_deref(),
+                output,
+            )
+            .await,
+            DatasourceAction::Test {
+                name,
+                config,
+                server,
+                token,
+                output,
+            } => run_datasource_test(
+                Path::new(&config),
+                name.as_deref(),
+                server.as_deref(),
+                token.as_deref(),
+                output,
+            )
+            .await,
+        },
+        Command::License { action } => match action {
+            LicenseAction::Activate {
+                key,
+                licensed_to,
+                seats,
+                output,
+            } => run_license_activate(&key, licensed_to.as_deref(), seats, output),
+            LicenseAction::Request { org, output_file } => {
+                run_license_request(&org, output_file.as_deref())
+            }
+            LicenseAction::Import {
+                file,
+                licensed_to,
+                output,
+            } => run_license_import(Path::new(&file), licensed_to.as_deref(), output),
+            LicenseAction::Status {
+                server,
+                token,
+                output,
+            } => run_license_status(server.as_deref(), token.as_deref(), output).await,
+        },
         Command::Cube { action } => match action {
             CubeAction::List { schema, output } => run_cube_list(schema.as_deref(), output),
             CubeAction::Show {
@@ -286,29 +468,24 @@ fn default_schema_path() -> String {
 }
 
 fn is_valid_dialect(dialect: &str) -> bool {
-    matches!(dialect, "clickhouse" | "doris" | "starrocks" | "duckdb")
+    matches!(
+        dialect.trim().to_ascii_lowercase().as_str(),
+        "clickhouse"
+            | "doris"
+            | "starrocks"
+            | "duckdb"
+            | "postgres"
+            | "postgresql"
+            | "snowflake"
+            | "bigquery"
+            | "databricks"
+            | "trino"
+            | "presto"
+    )
 }
 
 fn capabilities_for(dialect: &str) -> rolap_connector::Capabilities {
-    let dialect_id = match dialect {
-        "doris" => "doris",
-        "starrocks" => "starrocks",
-        "duckdb" => "duckdb",
-        _ => "clickhouse",
-    };
-    rolap_connector::Capabilities {
-        exact_distinct_count: true,
-        materialized_view_rewrite: matches!(dialect, "clickhouse" | "doris" | "starrocks"),
-        approx_aggregations: true,
-        supports_cte: true,
-        supports_window_functions: true,
-        supports_rollup_grouping_sets: true,
-        supports_array_join: dialect == "clickhouse",
-        supports_query_comment_tags: true,
-        supports_kill_query: matches!(dialect, "clickhouse" | "doris" | "starrocks"),
-        supports_iceberg_external: matches!(dialect, "duckdb" | "starrocks" | "clickhouse"),
-        dialect_id,
-    }
+    rolap_connector::capabilities_for_dialect(dialect)
 }
 
 fn collect_files_with_ext(root: &Path, exts: &[&str]) -> anyhow::Result<Vec<PathBuf>> {
@@ -864,7 +1041,7 @@ async fn evaluate_validation(
 ) -> anyhow::Result<ValidateSummary> {
     if !is_valid_dialect(dialect) {
         anyhow::bail!(
-            "unsupported dialect '{dialect}' (expected clickhouse, doris, starrocks, or duckdb)"
+            "unsupported dialect '{dialect}' (expected clickhouse, doris, starrocks, duckdb, postgres, snowflake, bigquery, databricks, or trino)"
         );
     }
 
@@ -1018,7 +1195,7 @@ fn run_explain(
 ) -> anyhow::Result<ExitCode> {
     if !is_valid_dialect(dialect) {
         anyhow::bail!(
-            "unsupported dialect '{dialect}' (expected clickhouse, doris, starrocks, or duckdb)"
+            "unsupported dialect '{dialect}' (expected clickhouse, doris, starrocks, duckdb, postgres, snowflake, bigquery, databricks, or trino)"
         );
     }
     let model = load_merged_model(schema_arg)?;
@@ -1191,6 +1368,644 @@ async fn run_query(mdx: &str, schema_arg: Option<&str>) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn resolved_bearer_token(token: Option<&str>) -> Option<String> {
+    token
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            std::env::var("ROLAP_TOKEN")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+}
+
+fn run_init(dir: &Path, force: bool, output: OutputFormat) -> anyhow::Result<ExitCode> {
+    std::fs::create_dir_all(dir)?;
+    let schemas_dir = dir.join("schemas");
+    std::fs::create_dir_all(&schemas_dir)?;
+
+    let toml_path = dir.join("rolap.toml");
+    let schema_path = schemas_dir.join("sales_cube.yaml");
+
+    if !force && (toml_path.exists() || schema_path.exists()) {
+        anyhow::bail!(
+            "workspace already contains {} or {} (pass --force to overwrite)",
+            toml_path.display(),
+            schema_path.display()
+        );
+    }
+
+    let starter_toml = concat!(
+        "# OLAP Reaver server configuration (secret-free; pass ROLAP_USERNAME / ROLAP_PASSWORD via env)\n",
+        "bind = \"127.0.0.1:8081\"\n",
+        "db_path = \"rolap.db\"\n",
+        "schema = \"schemas/sales_cube.yaml\"\n",
+        "backend = \"clickhouse\"\n",
+        "\n",
+        "# Optional Arrow Flight SQL DirectQuery listener:\n",
+        "# flight_bind = \"127.0.0.1:8815\"\n",
+    );
+    let starter_schema = include_str!("../../../schemas/examples/sales_cube.yaml");
+    std::fs::write(&toml_path, starter_toml)?;
+    std::fs::write(&schema_path, starter_schema)?;
+
+    #[derive(Serialize)]
+    struct InitResult {
+        ok: bool,
+        config: String,
+        schema: String,
+    }
+    let payload = InitResult {
+        ok: true,
+        config: toml_path.display().to_string(),
+        schema: schema_path.display().to_string(),
+    };
+    match output {
+        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&payload)?),
+        OutputFormat::Text => {
+            println!("Initialized OLAP Reaver workspace:");
+            println!("  config: {}", payload.config);
+            println!("  schema: {}", payload.schema);
+            println!("Next steps: set ROLAP_USERNAME/ROLAP_PASSWORD and run `rolap start` or `rolap-server run`.");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn default_pid_file() -> PathBuf {
+    rolap_license::default_license_state_dir().join("rolap-server.pid")
+}
+
+fn locate_server_binary() -> PathBuf {
+    let exe_name = if cfg!(windows) {
+        "rolap-server.exe"
+    } else {
+        "rolap-server"
+    };
+    if let Ok(cur) = std::env::current_exe() {
+        if let Some(dir) = cur.parent() {
+            let sibling = dir.join(exe_name);
+            if sibling.exists() {
+                return sibling;
+            }
+        }
+    }
+    PathBuf::from(exe_name)
+}
+
+fn run_start(
+    config: Option<&str>,
+    bind: Option<&str>,
+    background: bool,
+) -> anyhow::Result<ExitCode> {
+    let server_bin = locate_server_binary();
+    let mut cmd = std::process::Command::new(&server_bin);
+    cmd.arg("run");
+    if let Some(cfg) = config {
+        cmd.args(["--config", cfg]);
+    }
+    if let Some(b) = bind {
+        cmd.args(["--bind", b]);
+    }
+
+    if background {
+        let pid_path = default_pid_file();
+        if let Some(parent) = pid_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let child = cmd.spawn().map_err(|e| {
+            anyhow::anyhow!(
+                "failed to launch '{}': {e} (ensure rolap-server is on PATH or alongside `rolap`)",
+                server_bin.display()
+            )
+        })?;
+        let pid = child.id();
+        std::fs::write(&pid_path, pid.to_string())?;
+        println!("Started rolap-server (PID {pid}; pidfile: {})", pid_path.display());
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let status = cmd.status().map_err(|e| {
+        anyhow::anyhow!(
+            "failed to run '{}': {e} (ensure rolap-server is on PATH or alongside `rolap`)",
+            server_bin.display()
+        )
+    })?;
+    Ok(if status.success() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(status.code().unwrap_or(1).clamp(1, 255) as u8)
+    })
+}
+
+fn run_stop(pid_file: Option<&str>) -> anyhow::Result<ExitCode> {
+    let path = pid_file
+        .map(PathBuf::from)
+        .unwrap_or_else(default_pid_file);
+    if !path.exists() {
+        eprintln!(
+            "No PID file at {} — if running under systemd or Windows SCM, stop the service with systemctl / sc.exe.",
+            path.display()
+        );
+        return Ok(ExitCode::from(1));
+    }
+    let pid_raw = std::fs::read_to_string(&path)?;
+    let pid = pid_raw.trim();
+    if pid.is_empty() || !pid.chars().all(|c| c.is_ascii_digit()) {
+        anyhow::bail!("invalid PID '{}' in {}", pid, path.display());
+    }
+
+    let status = if cfg!(windows) {
+        std::process::Command::new("taskkill")
+            .args(["/PID", pid, "/T", "/F"])
+            .status()?
+    } else {
+        std::process::Command::new("kill")
+            .args(["-TERM", pid])
+            .status()?
+    };
+
+    let _ = std::fs::remove_file(&path);
+    if status.success() {
+        println!("Stopped rolap-server (PID {pid})");
+        Ok(ExitCode::SUCCESS)
+    } else {
+        eprintln!("Process PID {pid} was not running (stale PID file cleaned up).");
+        Ok(ExitCode::from(1))
+    }
+}
+
+async fn run_status(
+    server: &str,
+    token: Option<&str>,
+    output: OutputFormat,
+) -> anyhow::Result<ExitCode> {
+    let base = server.trim_end_matches('/');
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let tok = resolved_bearer_token(token);
+
+    let health_resp = client.get(format!("{base}/healthz")).send().await;
+    let (healthy, health_detail) = match health_resp {
+        Ok(r) => (r.status().is_success(), format!("HTTP {}", r.status())),
+        Err(e) => (false, format!("unreachable: {e}")),
+    };
+
+    let mut info_json: Option<serde_json::Value> = None;
+    if healthy {
+        let mut req = client.get(format!("{base}/server/info"));
+        if let Some(ref t) = tok {
+            req = req.bearer_auth(t);
+        }
+        if let Ok(r) = req.send().await {
+            if r.status().is_success() {
+                info_json = r.json::<serde_json::Value>().await.ok();
+            }
+        }
+    }
+
+    #[derive(Serialize)]
+    struct StatusReport {
+        ok: bool,
+        server: String,
+        healthz: String,
+        info: Option<serde_json::Value>,
+    }
+    let report = StatusReport {
+        ok: healthy,
+        server: base.to_string(),
+        healthz: health_detail.clone(),
+        info: info_json.clone(),
+    };
+
+    match output {
+        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
+        OutputFormat::Text => {
+            println!(
+                "Server: {} [{}] ({})",
+                report.server,
+                if report.ok { "ONLINE" } else { "OFFLINE" },
+                report.healthz
+            );
+            if let Some(ref info) = report.info {
+                if let Some(ver) = info.get("version").and_then(|v| v.as_str()) {
+                    println!("  version: {ver}");
+                }
+                if let Some(tier) = info
+                    .get("license")
+                    .and_then(|l| l.get("tier"))
+                    .and_then(|v| v.as_str())
+                {
+                    println!("  license_tier: {tier}");
+                }
+                if let Some(caps) = info.get("capabilities").and_then(|v| v.as_array()) {
+                    let cap_list: Vec<&str> = caps.iter().filter_map(|c| c.as_str()).collect();
+                    println!("  capabilities: {}", cap_list.join(", "));
+                }
+            }
+        }
+    }
+    Ok(if healthy {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
+}
+
+async fn run_migrate(db_path: Option<&str>, output: OutputFormat) -> anyhow::Result<ExitCode> {
+    let resolved = db_path
+        .map(str::to_string)
+        .or_else(|| std::env::var("ROLAP_DB_PATH").ok())
+        .unwrap_or_else(|| "rolap.db".to_string());
+    let _sink = rolap_audit::TursoSink::open(&resolved).await?;
+
+    #[derive(Serialize)]
+    struct MigrateReport {
+        ok: bool,
+        backend: &'static str,
+        db_path: String,
+        tables: [&'static str; 5],
+    }
+    let report = MigrateReport {
+        ok: true,
+        backend: "turso",
+        db_path: resolved,
+        tables: [
+            "query_log",
+            "system_events",
+            "durable_tasks",
+            "shared_reports",
+            "license_trial_ledger",
+        ],
+    };
+    match output {
+        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
+        OutputFormat::Text => {
+            println!("Applied Turso control-plane migrations at {}", report.db_path);
+            println!("  tables: {}", report.tables.join(", "));
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+struct CliDatasourceEntry {
+    name: String,
+    kind: String,
+    endpoint: String,
+    #[serde(default)]
+    database: String,
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    password_ref: Option<String>,
+}
+
+fn read_datasources_from_toml(config_path: &Path) -> anyhow::Result<Vec<CliDatasourceEntry>> {
+    if !config_path.exists() {
+        return Ok(Vec::new());
+    }
+    let raw = std::fs::read_to_string(config_path)?;
+    let doc: toml::Value = toml::from_str(&raw)?;
+    let Some(arr) = doc.get("datasources").and_then(|v| v.as_array()) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        out.push(item.clone().try_into()?);
+    }
+    Ok(out)
+}
+
+fn is_valid_datasource_kind_str(kind: &str) -> bool {
+    matches!(
+        kind.trim().to_ascii_lowercase().as_str(),
+        "clickhouse"
+            | "doris"
+            | "starrocks"
+            | "duckdb"
+            | "iceberg_rest"
+            | "delta"
+            | "parquet_s3"
+            | "ducklake"
+            | "postgres"
+            | "postgresql"
+            | "snowflake"
+            | "bigquery"
+            | "databricks"
+            | "trino"
+            | "presto"
+            | "adbc"
+            | "flight_sql"
+            | "flightsql"
+    )
+}
+
+fn run_datasource_add(
+    config_path: &Path,
+    name: &str,
+    kind: &str,
+    endpoint: &str,
+    database: &str,
+    username: &str,
+    password_ref: Option<&str>,
+) -> anyhow::Result<ExitCode> {
+    if !is_valid_datasource_kind_str(kind) {
+        anyhow::bail!("unsupported datasource kind '{kind}'");
+    }
+    if let Some(pref) = password_ref {
+        if !pref.starts_with("env:") && !pref.starts_with("keychain:") {
+            anyhow::bail!(
+                "--password-ref must use an indirection prefix ('env:VAR_NAME' or 'keychain:db:<name>'), never a raw secret"
+            );
+        }
+    }
+    let existing = read_datasources_from_toml(config_path)?;
+    if existing.iter().any(|d| d.name.eq_ignore_ascii_case(name)) {
+        anyhow::bail!("datasource '{name}' already exists in {}", config_path.display());
+    }
+
+    let mut content = if config_path.exists() {
+        std::fs::read_to_string(config_path)?
+    } else {
+        String::new()
+    };
+    if !content.is_empty() && !content.ends_with('\n') {
+        content.push('\n');
+    }
+    content.push_str("\n[[datasources]]\n");
+    content.push_str(&format!("name = {:?}\n", name));
+    content.push_str(&format!("kind = {:?}\n", kind.to_ascii_lowercase()));
+    content.push_str(&format!("endpoint = {:?}\n", endpoint));
+    if !database.is_empty() {
+        content.push_str(&format!("database = {:?}\n", database));
+    }
+    if !username.is_empty() {
+        content.push_str(&format!("username = {:?}\n", username));
+    }
+    if let Some(pref) = password_ref {
+        content.push_str(&format!("password_ref = {:?}\n", pref));
+    }
+    std::fs::write(config_path, content)?;
+    println!("Added datasource '{name}' ({kind}) to {}", config_path.display());
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn run_datasource_list(
+    config_path: &Path,
+    server: Option<&str>,
+    token: Option<&str>,
+    output: OutputFormat,
+) -> anyhow::Result<ExitCode> {
+    if let Some(srv) = server {
+        let url = format!("{}/datasources", srv.trim_end_matches('/'));
+        let client = reqwest::Client::builder().no_proxy().build()?;
+        let mut req = client.get(&url);
+        if let Some(tok) = resolved_bearer_token(token) {
+            req = req.bearer_auth(tok);
+        }
+        let body = req.send().await?.error_for_status()?.json::<serde_json::Value>().await?;
+        match output {
+            OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&body)?),
+            OutputFormat::Text => println!("{body}"),
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let items = read_datasources_from_toml(config_path)?;
+    match output {
+        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&items)?),
+        OutputFormat::Text => {
+            if items.is_empty() {
+                println!("No [[datasources]] configured in {}.", config_path.display());
+            } else {
+                println!(
+                    "{:<18} {:<14} {:<32} {:<14}",
+                    "NAME", "KIND", "ENDPOINT", "DATABASE"
+                );
+                for d in &items {
+                    println!(
+                        "{:<18} {:<14} {:<32} {:<14}",
+                        d.name, d.kind, d.endpoint, d.database
+                    );
+                }
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn run_datasource_test(
+    config_path: &Path,
+    name: Option<&str>,
+    server: Option<&str>,
+    token: Option<&str>,
+    output: OutputFormat,
+) -> anyhow::Result<ExitCode> {
+    if let Some(srv) = server {
+        let url = format!("{}/datasources", srv.trim_end_matches('/'));
+        let client = reqwest::Client::builder().no_proxy().build()?;
+        let mut req = client.get(&url);
+        if let Some(tok) = resolved_bearer_token(token) {
+            req = req.bearer_auth(tok);
+        }
+        let body = req.send().await?.error_for_status()?.json::<serde_json::Value>().await?;
+        match output {
+            OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&body)?),
+            OutputFormat::Text => println!("Live server datasources reachable via {url}"),
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let items = read_datasources_from_toml(config_path)?;
+    let filtered: Vec<_> = items
+        .into_iter()
+        .filter(|d| name.is_none_or(|n| d.name.eq_ignore_ascii_case(n)))
+        .collect();
+    if filtered.is_empty() {
+        anyhow::bail!("no matching datasource found in {}", config_path.display());
+    }
+
+    #[derive(Serialize)]
+    struct ProbeRow {
+        name: String,
+        kind: String,
+        endpoint: String,
+        reachable: bool,
+        detail: String,
+    }
+    let mut results = Vec::new();
+    let mut all_ok = true;
+    for d in filtered {
+        let host_port = d
+            .endpoint
+            .strip_prefix("https://")
+            .or_else(|| d.endpoint.strip_prefix("http://"))
+            .or_else(|| d.endpoint.strip_prefix("grpc+tls://"))
+            .or_else(|| d.endpoint.strip_prefix("grpc://"))
+            .unwrap_or(&d.endpoint)
+            .split('/')
+            .next()
+            .unwrap_or(&d.endpoint)
+            .to_string();
+        let res = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            tokio::net::TcpStream::connect(&host_port),
+        )
+        .await;
+        let (reachable, detail) = match res {
+            Ok(Ok(_)) => (true, format!("TCP connected to {host_port}")),
+            Ok(Err(e)) => {
+                all_ok = false;
+                (false, format!("TCP connect failed ({host_port}): {e}"))
+            }
+            Err(_) => {
+                all_ok = false;
+                (false, format!("TCP connect timed out ({host_port})"))
+            }
+        };
+        results.push(ProbeRow {
+            name: d.name,
+            kind: d.kind,
+            endpoint: d.endpoint,
+            reachable,
+            detail,
+        });
+    }
+    match output {
+        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&results)?),
+        OutputFormat::Text => {
+            for r in &results {
+                println!(
+                    "[{}] {} ({}): {}",
+                    if r.reachable { "OK" } else { "FAIL" },
+                    r.name,
+                    r.kind,
+                    r.detail
+                );
+            }
+        }
+    }
+    Ok(if all_ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
+}
+
+fn run_license_activate(
+    key: &str,
+    licensed_to: Option<&str>,
+    seats: Option<u32>,
+    output: OutputFormat,
+) -> anyhow::Result<ExitCode> {
+    let state_dir = rolap_license::default_license_state_dir();
+    let (stored, _trial_lock) = rolap_license::activate_license_input(
+        &state_dir,
+        key,
+        licensed_to,
+        seats,
+        false,
+        rolap_license::current_unix_seconds(),
+    )
+    .map_err(|e| anyhow::anyhow!("license activation failed: {e}"))?;
+
+    match output {
+        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&stored)?),
+        OutputFormat::Text => {
+            println!("Activated OLAP Reaver license:");
+            println!("  tier: {}", stored.tier);
+            println!("  licensed_to: {}", stored.licensed_to);
+            println!("  seats: {}", stored.seats);
+            if let Some(m) = stored.masked_key {
+                println!("  key: {m}");
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_license_import(
+    file: &Path,
+    licensed_to: Option<&str>,
+    output: OutputFormat,
+) -> anyhow::Result<ExitCode> {
+    let raw = std::fs::read_to_string(file)?;
+    run_license_activate(&raw, licensed_to, None, output)
+}
+
+fn run_license_request(org: &str, output_file: Option<&str>) -> anyhow::Result<ExitCode> {
+    let state_dir = rolap_license::default_license_state_dir();
+    let fingerprint = rolap_license::compute_install_fingerprint(&state_dir);
+    let payload = serde_json::json!({
+        "product": "OLAP Reaver",
+        "version": env!("CARGO_PKG_VERSION"),
+        "organization": org,
+        "install_fingerprint": fingerprint,
+        "generated_at_unix": rolap_license::current_unix_seconds(),
+    });
+    let pretty = serde_json::to_string_pretty(&payload)?;
+    if let Some(out) = output_file {
+        std::fs::write(out, &pretty)?;
+        println!("Wrote license request to {out}");
+    } else {
+        println!("{pretty}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn run_license_status(
+    server: Option<&str>,
+    token: Option<&str>,
+    output: OutputFormat,
+) -> anyhow::Result<ExitCode> {
+    if let Some(srv) = server {
+        let url = format!("{}/license", srv.trim_end_matches('/'));
+        let client = reqwest::Client::builder().no_proxy().build()?;
+        let mut req = client.get(&url);
+        if let Some(tok) = resolved_bearer_token(token) {
+            req = req.bearer_auth(tok);
+        }
+        let snap: rolap_license::LicenseSnapshot =
+            req.send().await?.error_for_status()?.json().await?;
+        match output {
+            OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&snap)?),
+            OutputFormat::Text => {
+                println!(
+                    "Edition: {} ({}) · status={} · seats={}",
+                    snap.edition_label, snap.tier, snap.status, snap.seats
+                );
+            }
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let state_dir = rolap_license::default_license_state_dir();
+    let env_eval = rolap_license::evaluate_from_env();
+    let (_eval, snap) = rolap_license::evaluate_license_snapshot(
+        &state_dir,
+        &env_eval,
+        false,
+        rolap_license::current_unix_seconds(),
+    );
+    match output {
+        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&snap)?),
+        OutputFormat::Text => {
+            println!(
+                "Edition: {} ({}) · status={} · seats={}",
+                snap.edition_label, snap.tier, snap.status, snap.seats
+            );
+            if let Some(ref who) = snap.licensed_to {
+                println!("  licensed_to: {who}");
+            }
+            if let Some(ref mask) = snap.masked_key {
+                println!("  key: {mask}");
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1296,5 +2111,56 @@ cube:
             .diagnostics
             .iter()
             .any(|d| d.level == "L3b" && d.rule == "adr-0001-no-session-in-calculated-member"));
+    }
+
+    #[tokio::test]
+    async fn init_migrate_and_datasource_add_reject_plaintext_secrets() {
+        let root = std::env::temp_dir().join(format!("rolap-cli-init-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+
+        let code = run_init(&root, false, OutputFormat::Json).unwrap();
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert!(root.join("rolap.toml").exists());
+        assert!(root.join("schemas/sales_cube.yaml").exists());
+
+        let db_file = root.join("control.db");
+        let mcode = run_migrate(Some(db_file.to_str().unwrap()), OutputFormat::Json)
+            .await
+            .unwrap();
+        assert_eq!(mcode, ExitCode::SUCCESS);
+        assert!(db_file.exists());
+
+        let cfg_path = root.join("rolap.toml");
+        assert!(run_datasource_add(
+            &cfg_path,
+            "pg_dw",
+            "postgres",
+            "127.0.0.1:5432",
+            "analytics",
+            "bi_reader",
+            Some("raw_secret_should_fail"),
+        )
+        .is_err());
+
+        let dcode = run_datasource_add(
+            &cfg_path,
+            "pg_dw",
+            "postgres",
+            "127.0.0.1:5432",
+            "analytics",
+            "bi_reader",
+            Some("env:PG_ANALYTICS_PASSWORD"),
+        )
+        .unwrap();
+        assert_eq!(dcode, ExitCode::SUCCESS);
+        let parsed = read_datasources_from_toml(&cfg_path).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].name, "pg_dw");
+        assert_eq!(
+            parsed[0].password_ref.as_deref(),
+            Some("env:PG_ANALYTICS_PASSWORD")
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

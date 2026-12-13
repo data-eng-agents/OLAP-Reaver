@@ -1211,3 +1211,25 @@ export function decodePivotShareState(encoded: string): PivotZoneConfig | null {
     return null
   }
 }
+
+/**
+ * Resolves the active XMLA/BI catalog name from discovered server catalogs
+ * or active workspace connection metadata, canonicalizing the sample
+ * `foodmart` database name to its XMLA catalog name (`FoodMart`).
+ */
+export function resolveBiCatalogName(options: {
+  discoveredCatalog?: string | null
+  connectionCatalog?: string | null
+  connectionDatabase?: string | null
+  fallback?: string
+}): string {
+  const discovered = options.discoveredCatalog?.trim()
+  if (discovered) return discovered
+  const connCat = options.connectionCatalog?.trim()
+  if (connCat) return connCat
+  const connDb = options.connectionDatabase?.trim()
+  if (connDb) {
+    return connDb.toLowerCase() === 'foodmart' ? 'FoodMart' : connDb
+  }
+  return options.fallback?.trim() || 'FoodMart'
+}

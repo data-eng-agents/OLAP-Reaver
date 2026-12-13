@@ -12,9 +12,22 @@ import {
   type ConnectionDraft,
 } from './connectionPresets.ts'
 
-test('DB_TYPES includes ClickHouse, StarRocks, Doris, Iceberg REST, and DuckDB', () => {
+test('DB_TYPES includes core analytical engines, cloud warehouses, Flight SQL, and ADBC', () => {
   const values = DB_TYPES.map((item) => item.value)
-  assert.deepEqual(values, ['clickhouse', 'starrocks', 'doris', 'iceberg_rest', 'duckdb'])
+  assert.deepEqual(values, [
+    'clickhouse',
+    'starrocks',
+    'doris',
+    'iceberg_rest',
+    'duckdb',
+    'postgres',
+    'snowflake',
+    'bigquery',
+    'databricks',
+    'trino',
+    'flight_sql',
+    'adbc',
+  ])
 })
 
 test('toWire omits blank options and preserves non-empty StarRocks/Iceberg options', () => {
@@ -77,8 +90,18 @@ test('fromWire round-trips options cleanly and never synthesizes password', () =
   assert.equal('password' in conn, false)
 })
 
-test('StarRocks and Iceberg REST presets carry valid defaults and no inline plaintext secrets', () => {
-  for (const kind of ['starrocks', 'iceberg_rest'] as const) {
+test('all connection presets carry valid defaults and never expose plaintext option secrets', () => {
+  for (const kind of [
+    'starrocks',
+    'iceberg_rest',
+    'postgres',
+    'snowflake',
+    'bigquery',
+    'databricks',
+    'trino',
+    'flight_sql',
+    'adbc',
+  ] as const) {
     const preset = templatePresetFor(kind)
     assert.equal(preset.password, '')
     assert.equal(preset.port, defaultPortForType(kind))

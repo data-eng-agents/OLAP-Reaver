@@ -1,0 +1,72 @@
+# Individual Task Specs (`plans/tasks/`)
+
+Per [`AGENTS.md`](../../AGENTS.md) (§ *Task list and plan/spec rule* & § *Mandatory 6-Stage Feature Delivery Flow*), every individual feature or major task must have a spec here **before implementation begins** and be linked from [`Task-List.md`](../../Task-List.md).
+
+- Active specs live at `plans/tasks/<TASK-ID>-<slug>.md`.
+- Completed specs move to `plans/tasks/archive/<TASK-ID>-<slug>.md` (never delete them; update links in `AGENTS.md`, `docs/ARCHITECTURE.md`, `README.md`, and `Task-List.md`).
+
+---
+
+## Spec Template (`plans/tasks/<TASK-ID>-<slug>.md`)
+
+```markdown
+# <TASK-ID> — <Short Title>
+
+- **Status:** `[ ]` Not started | `[~]` In progress | `[x]` Done
+- **Owner area:** `<crate / page / component>`
+- **Normative specs / ADRs:** [`plans/DESKTOP-UI-SPEC.md`](../DESKTOP-UI-SPEC.md), [`docs/adr/...`](../../docs/adr/)
+
+## Goal
+What user problem or architectural requirement this solves.
+
+## Scope / Out of Scope
+- **In scope:** ...
+- **Out of scope:** ...
+
+## Stage 1 — UI/UX Design
+- **Shell & Viewport Budget (`1440×900` / `900×640`):** ASCII wireframe fitting the shell (44 px header + 32 px trail + 26 px status bar).
+- **≤3-Click Happy Path + Smart Defaults:** Entry points (`Ctrl+K`, route tab, toolbar, Explorer) and immediate zero-config behavior.
+- **6-State Matrix:**
+  - Default: ...
+  - Empty / Not Applicable: ...
+  - Loading + Cancel (`Esc`): ...
+  - Degraded / Capped: ...
+  - Error (`Fault`): ...
+  - Community Locked (if Pro/Enterprise): ...
+- **Keyboard & Engineer Hand-offs:** Shortcuts, focus return, copy/export outputs.
+- **Design-System Check:** Semantic tokens only (`tokens-hardcoded.test.ts`), light/dark WCAG AA contrast, `tabular-nums`, flat surfaces.
+
+## Stage 2 — Database & Persistence Design
+- `crates/rolap-audit` (`TursoSink` / `PostgresSink` DDL, indexes, retention) OR explicit `"No new DB tables or config schema changes"` rationale.
+- `OlapAssist.yaml` / OS keychain / browser `localStorage` fallback key & schema.
+- Privacy, secret redaction, and `ADR-0001` RLS invariants.
+
+## Stage 3 — Central Event Dispatcher & Audit Log Dispatch
+- Frontend `OlapEventType` events (`src/lib/events.ts::emitWorkspaceEvent`) & `ClientEventDispatcher`.
+- Backend `EventDispatcher::dispatch_and_persist` (`SystemEvent` / `query_log`).
+- Redaction & noise control.
+
+## Stage 4 — Test Design
+- Unit / pure logic (`node --test`, Rust `#[cfg(test)]`)
+- Event & audit dispatch assertions
+- UI, semantic token (`T-UNIT-04`), & accessibility checks
+- Playwright / compatibility corpus journeys
+
+## Acceptance Criteria & Risks
+- Exact verification commands and known risks/mitigations.
+```
+
+---
+
+## Active & Archived Index
+
+| Task ID | Spec | Status |
+|---|---|---|
+| `T-QUERY-CANCEL-01` | [`T-QUERY-CANCEL-01-server-query-cancel.md`](T-QUERY-CANCEL-01-server-query-cancel.md) | `[~]` |
+| `T-XMLA-CONFIG-01` | [`T-XMLA-CONFIG-01-tabular-endpoint-panel.md`](T-XMLA-CONFIG-01-tabular-endpoint-panel.md) | `[~]` |
+| `T-GRID-VIRTUAL-01` | [`T-GRID-VIRTUAL-01-results-grid-virtualization.md`](T-GRID-VIRTUAL-01-results-grid-virtualization.md) | `[~]` |
+| `T-WORKSPACE-PERSIST-01` | [`T-WORKSPACE-PERSIST-01-workspace-sync.md`](T-WORKSPACE-PERSIST-01-workspace-sync.md) | `[~]` |
+| `T-DBSCHEMA-COLS-01` | [`T-DBSCHEMA-COLS-01-oracle-columns-reconcile.md`](T-DBSCHEMA-COLS-01-oracle-columns-reconcile.md) | `[~]` |
+| `T-CLI-SCOPE-01` | [`T-CLI-SCOPE-01-cli-subcommands.md`](T-CLI-SCOPE-01-cli-subcommands.md) | `[~]` |
+| `T-ADB-MULTI-ENGINE-01` | [`T-ADB-MULTI-ENGINE-01-universal-connectors.md`](T-ADB-MULTI-ENGINE-01-universal-connectors.md) | `[~]` |
+| `T-MDX-LINT-01` | [`T-MDX-LINT-01-advanced-mdx-diagnostics.md`](T-MDX-LINT-01-advanced-mdx-diagnostics.md) | `[~]` |

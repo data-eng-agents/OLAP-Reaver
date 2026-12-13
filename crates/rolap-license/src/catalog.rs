@@ -99,6 +99,13 @@ pub fn pricing_catalog() -> Vec<PlanPricing> {
                 "delta",
                 "parquet_s3",
                 "ducklake",
+                "postgres",
+                "trino",
+                "snowflake",
+                "bigquery",
+                "databricks",
+                "flight_sql",
+                "adbc",
             ],
         },
         PlanPricing {
@@ -121,6 +128,13 @@ pub fn pricing_catalog() -> Vec<PlanPricing> {
                 "delta",
                 "parquet_s3",
                 "ducklake",
+                "postgres",
+                "trino",
+                "snowflake",
+                "bigquery",
+                "databricks",
+                "flight_sql",
+                "adbc",
             ],
         },
     ]
@@ -150,6 +164,13 @@ pub fn unlocked_engines_for(tier: LicenseTier, is_trial: bool) -> Vec<&'static s
             "delta",
             "parquet_s3",
             "ducklake",
+            "postgres",
+            "trino",
+            "snowflake",
+            "bigquery",
+            "databricks",
+            "flight_sql",
+            "adbc",
         ],
         LicenseTier::Professional => {
             if is_trial {
@@ -162,6 +183,13 @@ pub fn unlocked_engines_for(tier: LicenseTier, is_trial: bool) -> Vec<&'static s
                     "delta",
                     "parquet_s3",
                     "ducklake",
+                    "postgres",
+                    "trino",
+                    "snowflake",
+                    "bigquery",
+                    "databricks",
+                    "flight_sql",
+                    "adbc",
                 ]
             } else {
                 vec![
@@ -172,6 +200,13 @@ pub fn unlocked_engines_for(tier: LicenseTier, is_trial: bool) -> Vec<&'static s
                     "delta",
                     "parquet_s3",
                     "ducklake",
+                    "postgres",
+                    "trino",
+                    "snowflake",
+                    "bigquery",
+                    "databricks",
+                    "flight_sql",
+                    "adbc",
                 ]
             }
         }
@@ -184,6 +219,13 @@ pub fn unlocked_engines_for(tier: LicenseTier, is_trial: bool) -> Vec<&'static s
             "delta",
             "parquet_s3",
             "ducklake",
+            "postgres",
+            "trino",
+            "snowflake",
+            "bigquery",
+            "databricks",
+            "flight_sql",
+            "adbc",
         ],
     }
 }

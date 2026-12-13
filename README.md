@@ -350,6 +350,8 @@ Use [`scripts/test-excel-compat.ps1`](test-workspace/README.md#diagnostics-xmla-
 | `scripts/test-e2e-wsl.ps1` | root | Live e2e against a real `rolap-server` in WSL: resolves the address, keeps the certificate SAN in step with it, waits for `/healthz`, runs `e2e/live` with verification on, stops the unit. `-SkipSuite` to only prepare and probe, `-KeepRunning` to leave it up. |
 | `scripts/install-rolap-wsl.sh` | root | Installs `rolap-server` into a WSL distribution the way `docs/DEPLOYMENT.md §3` describes (service account, dirs, unit, TLS, env file), so the deployment guide is exercised rather than read. Build the Linux binary first; the header names the command. |
 | `scripts/gen-dev-cert.ps1` | root | Self-signed `cert.pem`/`key.pem` with the SANs a client verifies (`localhost`, `127.0.0.1`, `::1`, plus `-Dns`/`-Ip`). Needed to run `rolap-server` on a non-loopback bind, or to try the TLS path locally — ADR-0013 makes cleartext off loopback a startup refusal. For development and pinning only; a real deployment uses a CA. |
+| `scripts/release-bundle.sh` | root | POSIX release packager producing checksummed server binaries (`rolap-server`, `rolap`, `rolap-mcp-stdio`), standalone dashboard web SPA tarballs, and optional Tauri bundles (`dist/release/`). |
+| `scripts/release-bundle.ps1` | root | Windows MSVC release packager producing server/CLI/MCP + Power BI `.mez` zip bundles, standalone web SPA zip, and optional MSI/NSIS installers (`dist/release/`). |
 | `packaging/install-windows-service.ps1` | packaging | Register `rolap-server` as a real Windows service (elevated): `sc.exe create` pointing at the `service` subcommand, recovery flags that restart on failure, and the two credentials written to the service's own `Environment` registry value instead of a file. Runs `check-config` first so a bad config never becomes a service that starts and then dies. `-Uninstall` reverses it. |
 | `packaging/rolap-server.service` | packaging | Hardened systemd unit (`User=rolap`, `NoNewPrivileges`, `ProtectSystem=strict`, `ReadWritePaths=` for data + logs, `ExecStartPre=... check-config`). Its directives are asserted by `rolap-server`'s test suite, because a wrong unit file is invisible until the server is down. |
 | `packaging/rolap.toml.example` | packaging | The documented non-secret server config; parsed by a test so it cannot drift out of schema. Credentials stay in an environment file. |
@@ -455,6 +457,7 @@ OlapAssist/
 | [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) | Deploying `rolap-server` remotely: service install (systemd / Windows), TLS with a CA or a reverse proxy, firewall, backup, upgrade, and the manager's connection profiles |
 | [`docs/CLI.md`](docs/CLI.md) | CLI command reference |
 | [`docs/LICENSING.md`](docs/LICENSING.md) | Licensing model |
+| [`docs/RELEASE-AUDIT.md`](docs/RELEASE-AUDIT.md) | Feature release-readiness audit & multi-target release matrix (server + dashboard + containers) |
 | [`docs/adr/`](docs/adr/) | Architecture Decision Records |
 
 ## Contributing

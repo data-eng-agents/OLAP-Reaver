@@ -44,7 +44,7 @@ debug = false
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-repository = "https://github.com/your-org/rolap"
+repository = "https://github.com/olap-reaver/rolap"
 
 [workspace.dependencies]
 # async runtime / web

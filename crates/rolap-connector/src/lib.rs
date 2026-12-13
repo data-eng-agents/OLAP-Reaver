@@ -6,17 +6,24 @@
 
 use async_trait::async_trait;
 
+pub mod adbc_external;
 pub mod backends;
 pub mod clickhouse;
 pub mod doris;
 pub mod duckdb;
+pub mod flight_sql;
 pub mod http_sql;
 pub mod starrocks;
 
+pub use adbc_external::{
+    capabilities_for_dialect, canonical_dialect_id, default_adbc_driver_for, AdbcExternalConfig,
+    AdbcExternalConnector,
+};
 pub use backends::{
     ClickHouseConnector, DorisConnector, DuckDBConnector, Endpoint, StarRocksConnector,
 };
 pub use duckdb::DuckDbConfig;
+pub use flight_sql::FlightSqlClientConnector;
 
 /// Errors surfaced by connector implementations.
 #[derive(Debug, thiserror::Error)]

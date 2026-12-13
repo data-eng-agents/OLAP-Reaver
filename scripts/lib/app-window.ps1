@@ -1,4 +1,4 @@
-# Resolves the live OlapAssist (rolap-desktop) window for the capture/click
+# Resolves the live OLAP Reaver (rolap-desktop) window for the capture/click
 # scripts. Dot-source it:
 #
 #   . "$PSScriptRoot\lib\app-window.ps1"
@@ -9,7 +9,7 @@
 #   .NET caches that value and picks a "main window" by its own heuristic. With
 #   WebView2 there is more than one top-level window in the process, so which
 #   one it returns changes with window state. Observed here: with the real
-#   frame ("ROLAP Manager") minimized to 160x28, MainWindowHandle pointed at a
+#   frame ("OLAP Reaver") minimized to 160x28, MainWindowHandle pointed at a
 #   visible, titleless, 1600x900 sibling - so `capture-app-window.ps1` wrote a
 #   black 1600x900 PNG and `app-window-click.ps1` reported "window: 0,0 16x16"
 #   while clicking at coordinates nobody could see.

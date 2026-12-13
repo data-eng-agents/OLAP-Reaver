@@ -14,7 +14,7 @@ import {
 
 describe('wizardFlows', () => {
   it('generates non-colliding connection drafts with engine-specific defaults', () => {
-    assert.equal(CONNECTION_ENGINE_CATALOG.length, 5)
+    assert.equal(CONNECTION_ENGINE_CATALOG.length, 12)
     const ch1 = buildDraftForEngine('clickhouse', ['ClickHouse Local'])
     assert.equal(ch1.name, 'ClickHouse Local 2')
     assert.equal(ch1.port, 9000)
@@ -22,6 +22,11 @@ describe('wizardFlows', () => {
     const ice = buildDraftForEngine('iceberg_rest')
     assert.equal(ice.type, 'iceberg_rest')
     assert.ok(ice.options.catalog_uri.includes('8181'))
+
+    const sf = buildDraftForEngine('snowflake')
+    assert.equal(sf.type, 'snowflake')
+    assert.equal(sf.port, 443)
+    assert.equal(sf.options.adbc_driver, 'adbc_driver_snowflake')
   })
 
   it('validates connection drafts and warns on Windows ClickHouse localhost trap', () => {
@@ -38,8 +43,16 @@ describe('wizardFlows', () => {
     assert.equal(badIce.valid, false)
     assert.ok(badIce.errors[0].includes('Catalog URI'))
 
+    const adbc = buildDraftForEngine('adbc')
+    adbc.options.adbc_driver = ''
+    assert.equal(validateConnectionDraft(adbc).valid, false)
+
     ch.options.s3_secret_key = 'raw-secret'
     assert.equal(validateConnectionDraft(ch).valid, false)
+
+    const dbx = buildDraftForEngine('databricks')
+    dbx.options.pat_token = 'dapi-secret'
+    assert.equal(validateConnectionDraft(dbx).valid, false)
   })
 
   it('produces starter cube templates that all pass validateWizardDraft', () => {

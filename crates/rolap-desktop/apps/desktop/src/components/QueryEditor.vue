@@ -5,9 +5,11 @@ import {
   formatMdx,
   parseServerMdxErrors,
   registerMdxLanguage,
+  setMdxDiagnosticsForUri,
   validateMdxSyntax,
   type CubeMeta,
   type MdxDiagnostic,
+  type MdxQuickFix,
 } from '@/lib/mdxLanguage'
 import { useThemeStore } from '@/stores/theme'
 
@@ -47,6 +49,7 @@ let model: monaco.editor.ITextModel | null = null
 const models = new Map<string, monaco.editor.ITextModel>()
 let applying = false
 let lintTimer: ReturnType<typeof setTimeout> | null = null
+let diagnosticDecorations: string[] = []
 
 const themeStore = useThemeStore()
 
@@ -81,11 +84,30 @@ const toMonacoMarkers = (items: MdxDiagnostic[]) =>
         ? (monaco.MarkerSeverity?.Error ?? 8)
         : (monaco.MarkerSeverity?.Warning ?? 4),
     message: d.message,
+    code: d.code,
+    source: d.source === 'server' ? 'OLAP Reaver Server' : 'OLAP Reaver MDX',
     startLineNumber: d.startLine,
     startColumn: d.startCol,
     endLineNumber: d.endLine,
     endColumn: Math.max(d.startCol + 1, d.endCol),
   }))
+
+const syncUnderlineDecorations = (items: MdxDiagnostic[]) => {
+  if (!editor || typeof editor.deltaDecorations !== 'function') return
+  const next = items.map((d) => ({
+    range: {
+      startLineNumber: d.startLine,
+      startColumn: d.startCol,
+      endLineNumber: d.endLine,
+      endColumn: Math.max(d.startCol + 1, d.endCol),
+    },
+    options: {
+      inlineClassName: d.severity === 'error' ? 'mdx-squiggle-error' : 'mdx-squiggle-warning',
+      hoverMessage: [{ value: `**${d.code ?? d.severity.toUpperCase()}**: ${d.message}` }],
+    },
+  }))
+  diagnosticDecorations = editor.deltaDecorations(diagnosticDecorations, next)
+}
 
 const runMdxDiagnostics = (immediate = false) => {
   if (lintTimer) clearTimeout(lintTimer)
@@ -96,16 +118,20 @@ const runMdxDiagnostics = (immediate = false) => {
       if (activeModel) {
         monaco.editor?.setModelMarkers?.(activeModel, 'mdx-lint', [])
         monaco.editor?.setModelMarkers?.(activeModel, 'mdx-server', [])
+        setMdxDiagnosticsForUri(activeModel.uri?.toString?.() ?? '', [])
       }
+      syncUnderlineDecorations([])
       return
     }
     const text = activeModel.getValue()
     const clientItems = validateMdxSyntax(text, props.cubes ?? [])
     const serverItems = parseServerMdxErrors(props.serverError, text)
     const combined = [...serverItems, ...clientItems]
+    setMdxDiagnosticsForUri(activeModel.uri?.toString?.() ?? '', combined)
     emit('diagnostics', combined)
     monaco.editor?.setModelMarkers?.(activeModel, 'mdx-lint', toMonacoMarkers(clientItems))
     monaco.editor?.setModelMarkers?.(activeModel, 'mdx-server', toMonacoMarkers(serverItems))
+    syncUnderlineDecorations(combined)
   }
 
   if (immediate) execute()
@@ -216,7 +242,51 @@ const formatMdxDocument = (): boolean => {
   return true
 }
 
-defineExpose({ revealLine, insertSnippet, getSelectionText, formatMdxDocument })
+const applyQuickFix = (fix: MdxQuickFix): boolean => {
+  if (!editor) return false
+  const m = editor.getModel()
+  if (!m) return false
+  const range = {
+    startLineNumber: fix.startLine,
+    startColumn: fix.startCol,
+    endLineNumber: fix.endLine,
+    endColumn: fix.endCol,
+  }
+  editor.executeEdits('mdx-quickfix', [
+    {
+      range,
+      text: fix.replacement,
+      forceMoveMarkers: true,
+    },
+  ])
+  runMdxDiagnostics(true)
+  editor.focus()
+  return true
+}
+
+const gotoNextDiagnostic = (items: MdxDiagnostic[]) => {
+  if (!editor || items.length === 0) return
+  const pos = editor.getPosition?.() ?? { lineNumber: 1, column: 1 }
+  const sorted = [...items].sort((a, b) =>
+    a.startLine !== b.startLine ? a.startLine - b.startLine : a.startCol - b.startCol,
+  )
+  const next =
+    sorted.find(
+      (d) =>
+        d.startLine > pos.lineNumber ||
+        (d.startLine === pos.lineNumber && d.startCol > pos.column),
+    ) ?? sorted[0]
+  revealLine(next.startLine, next.startCol)
+}
+
+defineExpose({
+  revealLine,
+  insertSnippet,
+  getSelectionText,
+  formatMdxDocument,
+  applyQuickFix,
+  gotoNextDiagnostic,
+})
 
 onMounted(async () => {
   await nextTick()
@@ -239,6 +309,8 @@ onMounted(async () => {
     insertSpaces: true,
     bracketPairColorization: { enabled: true },
     guides: { bracketPairs: true },
+    renderValidationDecorations: 'on',
+    hover: { enabled: 'on' },
   })
 
   editor.onDidChangeModelContent(() => {

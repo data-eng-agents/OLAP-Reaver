@@ -1,0 +1,62 @@
+# Production multi-stage image for rolap-server, rolap CLI, and rolap-mcp-stdio.
+#
+# Build:
+#   docker build -f docker/Dockerfile.server -t olap-reaver-server:latest .
+#
+# Run (loopback cleartext inside host network, or non-loopback with TLS per ADR-0013):
+#   docker run --rm -p 8081:8081 \
+#     -e ROLAP_BIND=0.0.0.0:8081 \
+#     -e ROLAP_TLS_CERT=/etc/rolap/tls/server.crt \
+#     -e ROLAP_TLS_KEY=/etc/rolap/tls/server.key \
+#     -e ROLAP_USERNAME=studio \
+#     -e ROLAP_PASSWORD=change-me \
+#     -v ./tls:/etc/rolap/tls:ro \
+#     olap-reaver-server:latest
+
+FROM rust:bookworm AS builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    cmake \
+    pkg-config \
+    libssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+COPY . .
+
+RUN cargo build --release --locked -p rolap-server --features postgres \
+    && cargo build --release --locked -p rolap-cli --bin rolap \
+    && cargo build --release --locked -p rolap-mcp --bin rolap-mcp-stdio
+
+FROM debian:bookworm-slim AS runtime
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --home /var/lib/rolap --shell /usr/sbin/nologin rolap \
+    && install -d -o rolap -g rolap /var/lib/rolap /var/log/rolap /etc/rolap /etc/rolap/schemas
+
+COPY --from=builder /src/target/release/rolap-server /usr/local/bin/rolap-server
+COPY --from=builder /src/target/release/rolap /usr/local/bin/rolap
+COPY --from=builder /src/target/release/rolap-mcp-stdio /usr/local/bin/rolap-mcp-stdio
+COPY packaging/rolap.toml.example /etc/rolap/rolap.toml
+COPY schemas/examples/*.yaml /etc/rolap/schemas/
+
+RUN sed -i 's|^schema = .*|schema = "/etc/rolap/schemas/foodmart_cube.yaml"|' /etc/rolap/rolap.toml \
+    && chown -R rolap:rolap /etc/rolap /var/lib/rolap /var/log/rolap
+
+USER rolap
+WORKDIR /var/lib/rolap
+
+# XMLA + Control Plane (8081), PG-Wire SQL (5433), Arrow Flight SQL (8815)
+EXPOSE 8081 5433 8815
+
+VOLUME ["/var/lib/rolap", "/var/log/rolap", "/etc/rolap"]
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD sh -c 'if [ -n "${ROLAP_TLS_CERT:-}" ]; then curl -fsSk https://127.0.0.1:8081/healthz; else curl -fsS http://127.0.0.1:8081/healthz; fi'
+
+ENTRYPOINT ["/usr/local/bin/rolap-server"]
+CMD ["run", "--config", "/etc/rolap/rolap.toml"]

@@ -469,5 +469,27 @@ describe('pivotMatrix', () => {
     assert.equal(notes.length, 3)
     assert.ok(notes.some((n) => n.mode === 'oauth' && n.serverRequirement.includes('ROLAP_OIDC_ISSUER')))
   })
+
+  it('resolves dynamic BI catalog names from server info and active connection', async () => {
+    const { resolveBiCatalogName } = await import('./pivotMatrix.ts')
+    assert.equal(
+      resolveBiCatalogName({
+        discoveredCatalog: 'RetailDW',
+        connectionCatalog: 'Ignorable',
+        connectionDatabase: 'foodmart',
+      }),
+      'RetailDW',
+    )
+    assert.equal(
+      resolveBiCatalogName({
+        connectionCatalog: 'AnalyticsCat',
+        connectionDatabase: 'sales_db',
+      }),
+      'AnalyticsCat',
+    )
+    assert.equal(resolveBiCatalogName({ connectionDatabase: 'foodmart' }), 'FoodMart')
+    assert.equal(resolveBiCatalogName({ connectionDatabase: 'starrocks_sales' }), 'starrocks_sales')
+    assert.equal(resolveBiCatalogName({}), 'FoodMart')
+  })
 })
 

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { Search, FileText, Sun, Moon, Monitor, GitBranch, List, PieChart, Sparkles, Database, Wand2, Bug, Layers, Activity } from '@lucide/vue'
+import { Search, FileText, Sun, Moon, Monitor, GitBranch, List, PieChart, Sparkles, Database, Wand2, Bug, Layers, Activity, Table2, FolderTree, ShieldCheck, SlidersHorizontal } from '@lucide/vue'
 import { useThemeStore, type ThemeMode } from '@/stores/theme'
 import {
   DialogRoot as Dialog,
@@ -28,11 +28,15 @@ const pages = [
   { name: 'Explorer', path: '/explorer', icon: GitBranch },
   { name: 'Filter', path: '/filter', icon: List },
   { name: 'Profile', path: '/profile', icon: PieChart },
-  { name: 'Query Console & Pivot', path: '/query', icon: FileText },
+  { name: 'Query Console', path: '/query', icon: FileText },
+  { name: 'Pivot Builder', path: '/query?mode=pivot', icon: Table2 },
   { name: 'XMLA & AI Studio', path: '/xmla', icon: FileText },
+  { name: 'XMLA Explorer', path: '/xmla?tab=explorer', icon: FolderTree },
+  { name: 'XMLA Tabular Endpoint Config', path: '/xmla?tab=endpoint', icon: SlidersHorizontal },
   { name: 'Arrow Flight SQL Stream Latency', path: '/xmla?tab=flight', icon: Activity },
   { name: 'Lakehouse Maintenance & Tasks', path: '/lakehouse', icon: Layers },
   { name: 'Logs & Audit', path: '/logs', icon: Bug },
+  { name: 'Plans & Licensing', path: '/plans', icon: ShieldCheck },
   { name: 'Settings', path: '/settings', icon: FileText },
 ]
 

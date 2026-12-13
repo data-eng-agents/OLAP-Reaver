@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  buildHostWorkspacePayload,
   tabSignature,
   historySignature,
   savedSignature,
@@ -148,4 +149,26 @@ test('signature computation stays fast with a large result attached', () => {
   for (let i = 0; i < 1_000; i++) tabSignature(tab)
   const ms = Number(process.hrtime.bigint() - started) / 1e6
   assert.ok(ms < 50, `1000 signature calls took ${ms.toFixed(1)}ms`)
+})
+
+test('buildHostWorkspacePayload omits tab.result and enforces caps', () => {
+  const payload = buildHostWorkspacePayload({
+    tabs: [tabWithPoisonedResult()],
+    activeTabId: 'missing-id',
+    savedQueries: [
+      {
+        id: 'sq-1',
+        name: 'Saved',
+        mdx: 'SELECT 1 FROM [Sales]',
+        database: 'foodmart',
+        pinned: true,
+        createdAt: 1,
+        updatedAt: 2,
+      },
+    ],
+  })
+  assert.equal(payload.tabs.length, 1)
+  assert.equal(payload.activeTabId, 'tab-1')
+  assert.equal('result' in payload.tabs[0], false)
+  assert.equal(payload.savedQueries[0].pinned, true)
 })

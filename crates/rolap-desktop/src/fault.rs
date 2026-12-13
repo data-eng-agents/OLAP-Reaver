@@ -373,7 +373,7 @@ impl Fault {
         Self::new(
             "client.build",
             "This app could not create its HTTP client, so no server can be reached.",
-            "Restart ROLAP Manager. If it repeats, attach the log file (Logs -> \
+            "Restart OLAP Reaver. If it repeats, attach the log file (Logs -> \
              This machine) to a bug report - the client build error is in it.",
         )
         .with_detail(detail)

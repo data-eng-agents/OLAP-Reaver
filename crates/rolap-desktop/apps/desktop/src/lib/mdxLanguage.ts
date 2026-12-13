@@ -265,6 +265,15 @@ export interface SemanticCompletionItem {
   kind: 'keyword' | 'function' | 'cube' | 'measure' | 'level'
 }
 
+export interface MdxQuickFix {
+  title: string
+  replacement: string
+  startLine: number
+  startCol: number
+  endLine: number
+  endCol: number
+}
+
 export interface MdxDiagnostic {
   severity: 'error' | 'warning'
   message: string
@@ -274,6 +283,7 @@ export interface MdxDiagnostic {
   endCol: number
   source?: 'syntax' | 'semantic' | 'server'
   code?: string
+  quickFix?: MdxQuickFix
 }
 
 export function escapeMdxBracket(raw: string): string {
@@ -969,9 +979,100 @@ export function formatMdx(mdx: string): string {
     .trim()
 }
 
+const MDX_FUNCTION_ARITY: Record<string, { min: number; max: number; label: string }> = {
+  FILTER: { min: 2, max: 2, label: 'Filter(set, predicate)' },
+  TOPCOUNT: { min: 2, max: 3, label: 'TopCount(set, count [, measure])' },
+  BOTTOMCOUNT: { min: 2, max: 3, label: 'BottomCount(set, count [, measure])' },
+  TOPPERCENT: { min: 3, max: 3, label: 'TopPercent(set, percentage, measure)' },
+  BOTTOMPERCENT: { min: 3, max: 3, label: 'BottomPercent(set, percentage, measure)' },
+  ORDER: { min: 2, max: 3, label: 'Order(set, expr [, ASC|DESC|BASC|BDESC])' },
+  CROSSJOIN: { min: 2, max: 99, label: 'CrossJoin(set1, set2, ...)' },
+  NONEMPTYCROSSJOIN: { min: 2, max: 99, label: 'NonEmptyCrossJoin(set1, set2, ...)' },
+  NONEMPTY: { min: 1, max: 2, label: 'NonEmpty(set [, set2])' },
+  YTD: { min: 0, max: 1, label: 'Ytd([member])' },
+  QTD: { min: 0, max: 1, label: 'Qtd([member])' },
+  MTD: { min: 0, max: 1, label: 'Mtd([member])' },
+  WTD: { min: 0, max: 1, label: 'Wtd([member])' },
+  PERIODSTODATE: { min: 0, max: 2, label: 'PeriodsToDate([level [, member]])' },
+  PARALLELPERIOD: { min: 0, max: 3, label: 'ParallelPeriod([level [, index [, member]]])' },
+  LASTPERIODS: { min: 1, max: 2, label: 'LastPeriods(index [, member])' },
+  SUBSET: { min: 2, max: 3, label: 'Subset(set, start [, count])' },
+  HEAD: { min: 1, max: 2, label: 'Head(set [, count])' },
+  TAIL: { min: 1, max: 2, label: 'Tail(set [, count])' },
+  IIF: { min: 3, max: 3, label: 'IIf(condition, true_expr, false_expr)' },
+  ISEMPTY: { min: 1, max: 1, label: 'IsEmpty(expr)' },
+  COALESCEEMPTY: { min: 2, max: 99, label: 'CoalesceEmpty(expr1, expr2, ...)' },
+  DISTINCTCOUNT: { min: 1, max: 1, label: 'DistinctCount(set)' },
+  COUNT: { min: 1, max: 2, label: 'Count(set [, INCLUDEEMPTY|EXCLUDEEMPTY])' },
+  AGGREGATE: { min: 1, max: 2, label: 'Aggregate(set [, numeric_expr])' },
+  SUM: { min: 1, max: 2, label: 'Sum(set [, numeric_expr])' },
+  AVG: { min: 1, max: 2, label: 'Avg(set [, numeric_expr])' },
+  MIN: { min: 1, max: 2, label: 'Min(set [, numeric_expr])' },
+  MAX: { min: 1, max: 2, label: 'Max(set [, numeric_expr])' },
+  RANK: { min: 2, max: 3, label: 'Rank(tuple, set [, numeric_expr])' },
+  EXCEPT: { min: 2, max: 3, label: 'Except(set1, set2 [, ALL])' },
+  INTERSECT: { min: 2, max: 3, label: 'Intersect(set1, set2 [, ALL])' },
+  UNION: { min: 2, max: 99, label: 'Union(set1, set2, ...)' },
+  DRILLDOWNLEVEL: { min: 1, max: 3, label: 'DrilldownLevel(set [, level [, index]])' },
+  DRILLUPLEVEL: { min: 1, max: 2, label: 'DrillupLevel(set [, level])' },
+  GENERATE: { min: 2, max: 3, label: 'Generate(set1, set_expr [, ALL])' },
+}
+
+const AXIS_INDEX_TO_NAME: Record<number, string> = {
+  0: 'COLUMNS',
+  1: 'ROWS',
+  2: 'PAGES',
+  3: 'CHAPTERS',
+  4: 'SECTIONS',
+}
+
+const AXIS_NAME_TO_INDEX: Record<string, number> = {
+  COLUMNS: 0,
+  ROWS: 1,
+  PAGES: 2,
+  CHAPTERS: 3,
+  SECTIONS: 4,
+}
+
+function levenshtein(a: string, b: string): number {
+  const al = a.length
+  const bl = b.length
+  if (al === 0) return bl
+  if (bl === 0) return al
+  const dp: number[] = Array.from({ length: bl + 1 }, (_, i) => i)
+  for (let i = 1; i <= al; i++) {
+    let prev = dp[0]
+    dp[0] = i
+    for (let j = 1; j <= bl; j++) {
+      const tmp = dp[j]
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost)
+      prev = tmp
+    }
+  }
+  return dp[bl]
+}
+
+function findClosestCandidate(needle: string, candidates: string[]): string | null {
+  const target = needle.trim().toLowerCase()
+  if (!target || candidates.length === 0) return null
+  let best: string | null = null
+  let bestDist = Infinity
+  for (const cand of candidates) {
+    const dist = levenshtein(target, cand.toLowerCase())
+    if (dist < bestDist) {
+      bestDist = dist
+      best = cand
+    }
+  }
+  if (!best) return null
+  const threshold = Math.max(2, Math.floor(Math.max(target.length, best.length) / 2))
+  return bestDist <= threshold ? best : null
+}
+
 /**
  * Client-side syntax and semantic pre-flight checker for MDX statements,
- * producing Monaco markers + diagnostics list items.
+ * producing Monaco markers + diagnostics list items + actionable Quick Fixes.
  */
 export function validateMdxSyntax(mdx: string, cubes: CubeMeta[] = []): MdxDiagnostic[] {
   if (!mdx.trim()) return []
@@ -979,11 +1080,48 @@ export function validateMdxSyntax(mdx: string, cubes: CubeMeta[] = []): MdxDiagn
   const sig = tokens.filter((t) => t.type !== 'ws' && t.type !== 'comment')
   if (sig.length === 0) return diagnostics
 
-  // 1. Delimiter matching for {} and () + empty set / trailing comma checks
+  // 1. Delimiter matching for {} and (), double dots, consecutive operators, empty set / trailing comma checks
   const stack: Array<{ ch: '{' | '('; line: number; col: number }> = []
+  const STRICT_BINARY_OPS = new Set(['*', '/', '=', '<', '>', '<=', '>=', '<>', ':='])
   for (let i = 0; i < sig.length; i++) {
     const t = sig[i]
+    const prev = sig[i - 1]
     const next = sig[i + 1]
+
+    if (t.type === 'punct' && t.value === '.' && next?.type === 'punct' && next.value === '.') {
+      diagnostics.push({
+        severity: 'error',
+        source: 'syntax',
+        code: 'DOUBLE_DOT',
+        message: "Unexpected '..' in MDX identifier path",
+        startLine: t.line,
+        startCol: t.col,
+        endLine: next.line,
+        endCol: next.col + 1,
+        quickFix: {
+          title: "Replace '..' with '.'",
+          replacement: '.',
+          startLine: t.line,
+          startCol: t.col,
+          endLine: next.line,
+          endCol: next.col + 1,
+        },
+      })
+    }
+
+    if (t.type === 'op' && prev?.type === 'op' && STRICT_BINARY_OPS.has(t.value)) {
+      diagnostics.push({
+        severity: 'error',
+        source: 'syntax',
+        code: 'CONSECUTIVE_OPERATOR',
+        message: `Unexpected consecutive operator '${prev.value} ${t.value}'`,
+        startLine: prev.line,
+        startCol: prev.col,
+        endLine: t.line,
+        endCol: t.col + t.value.length,
+      })
+    }
+
     if (t.type !== 'punct') continue
 
     if (t.value === ',' && next) {
@@ -1052,7 +1190,7 @@ export function validateMdxSyntax(mdx: string, cubes: CubeMeta[] = []): MdxDiagn
     })
   }
 
-  // 2. Top-level clause structure
+  // 2. Top-level clause structure & function arity
   const first = sig[0]
   if (
     first.type !== 'word' ||
@@ -1071,7 +1209,11 @@ export function validateMdxSyntax(mdx: string, cubes: CubeMeta[] = []): MdxDiagn
   }
 
   let depth = 0
-  let hasSelect = false
+  let withIdx: number | null = null
+  let selectIdx: number | null = null
+  let fromIdx: number | null = null
+  let whereIdx: number | null = null
+  let hasDrillthrough = false
   let fromToken: MdxLexToken | null = null
   const axesSeen = new Map<string, MdxLexToken>()
   const withDeclaredMeasures = new Set<string>()
@@ -1079,29 +1221,228 @@ export function validateMdxSyntax(mdx: string, cubes: CubeMeta[] = []): MdxDiagn
 
   for (let i = 0; i < sig.length; i++) {
     const t = sig[i]
+
+    // Function arity checks at any depth
+    if (
+      t.type === 'word' &&
+      sig[i + 1]?.type === 'punct' &&
+      sig[i + 1].value === '(' &&
+      MDX_FUNCTION_ARITY[t.upper]
+    ) {
+      const spec = MDX_FUNCTION_ARITY[t.upper]
+      let pDepth = 0
+      let bDepth = 0
+      let hasInnerToken = false
+      let commas = 0
+      let closeTok: MdxLexToken | null = null
+      for (let k = i + 1; k < sig.length; k++) {
+        const cur = sig[k]
+        if (cur.type === 'punct') {
+          if (cur.value === '(') pDepth += 1
+          else if (cur.value === ')') {
+            pDepth -= 1
+            if (pDepth === 0) {
+              closeTok = cur
+              break
+            }
+          } else if (cur.value === '{') bDepth += 1
+          else if (cur.value === '}') bDepth = Math.max(0, bDepth - 1)
+          else if (cur.value === ',' && pDepth === 1 && bDepth === 0) {
+            commas += 1
+            continue
+          }
+        }
+        if (k > i + 1) hasInnerToken = true
+      }
+      if (closeTok) {
+        const argCount = hasInnerToken ? commas + 1 : 0
+        if (argCount < spec.min || argCount > spec.max) {
+          const canonical = FUNCTION_CASE_MAP.get(t.upper) ?? t.value
+          const rangeText = spec.min === spec.max ? `${spec.min}` : `${spec.min}–${spec.max}`
+          diagnostics.push({
+            severity: 'error',
+            source: 'syntax',
+            code: 'FUNCTION_ARITY',
+            message: `${canonical}() expects ${rangeText} argument${spec.max === 1 ? '' : 's'} (${spec.label}), found ${argCount}`,
+            startLine: t.line,
+            startCol: t.col,
+            endLine: closeTok.line,
+            endCol: closeTok.col + 1,
+          })
+        }
+      }
+    }
+
     if (t.type === 'punct' && (t.value === '(' || t.value === '{')) depth += 1
     if (t.type === 'punct' && (t.value === ')' || t.value === '}')) depth = Math.max(0, depth - 1)
 
     if (depth === 0 && t.type === 'word') {
-      if (t.upper === 'DRILLTHROUGH' && sig[i + 1]?.type === 'word' && sig[i + 1].upper === 'MAXROWS') {
-        const limitTok = sig[i + 2]
-        const n = limitTok ? Number(limitTok.value) : NaN
-        if (!limitTok || limitTok.type !== 'number' || !Number.isInteger(n) || n <= 0) {
+      if (t.upper === 'DRILLTHROUGH') {
+        hasDrillthrough = true
+        if (sig[i + 1]?.type === 'word' && sig[i + 1].upper === 'MAXROWS') {
+          const limitTok = sig[i + 2]
+          const n = limitTok ? Number(limitTok.value) : NaN
+          if (!limitTok || limitTok.type !== 'number' || !Number.isInteger(n) || n <= 0) {
+            diagnostics.push({
+              severity: 'error',
+              source: 'syntax',
+              code: 'INVALID_MAXROWS',
+              message: 'DRILLTHROUGH MAXROWS requires a positive integer row cap',
+              startLine: sig[i + 1].line,
+              startCol: sig[i + 1].col,
+              endLine: (limitTok ?? sig[i + 1]).line,
+              endCol: (limitTok ?? sig[i + 1]).col + (limitTok ?? sig[i + 1]).value.length,
+            })
+          }
+        }
+      }
+
+      if (t.upper === 'WITH') {
+        if (selectIdx !== null) {
           diagnostics.push({
             severity: 'error',
             source: 'syntax',
-            code: 'INVALID_MAXROWS',
-            message: 'DRILLTHROUGH MAXROWS requires a positive integer row cap',
-            startLine: sig[i + 1].line,
-            startCol: sig[i + 1].col,
-            endLine: sig[i + 1].line,
-            endCol: sig[i + 1].col + sig[i + 1].value.length,
+            code: 'WITH_AFTER_SELECT',
+            message: 'WITH declarations must precede the SELECT clause',
+            startLine: t.line,
+            startCol: t.col,
+            endLine: t.line,
+            endCol: t.col + t.value.length,
+          })
+        } else if (withIdx === null) {
+          withIdx = i
+        }
+      }
+
+      if (t.upper === 'SELECT') {
+        if (selectIdx === null) {
+          selectIdx = i
+        } else {
+          diagnostics.push({
+            severity: 'error',
+            source: 'syntax',
+            code: 'DUPLICATE_SELECT',
+            message: 'Duplicate top-level SELECT clause (wrap subqueries in parentheses)',
+            startLine: t.line,
+            startCol: t.col,
+            endLine: t.line,
+            endCol: t.col + t.value.length,
           })
         }
       }
 
-      if (t.upper === 'SELECT') hasSelect = true
-      if (t.upper === 'FROM' && !fromToken) fromToken = t
+      if (t.upper === 'FROM') {
+        if (selectIdx === null && i > 0) {
+          diagnostics.push({
+            severity: 'error',
+            source: 'syntax',
+            code: 'CLAUSE_ORDER',
+            message: 'FROM clause must appear after SELECT',
+            startLine: t.line,
+            startCol: t.col,
+            endLine: t.line,
+            endCol: t.col + t.value.length,
+          })
+        }
+        if (fromIdx === null) {
+          fromIdx = i
+          fromToken = t
+        } else {
+          diagnostics.push({
+            severity: 'error',
+            source: 'syntax',
+            code: 'DUPLICATE_FROM',
+            message: 'Duplicate top-level FROM clause',
+            startLine: t.line,
+            startCol: t.col,
+            endLine: t.line,
+            endCol: t.col + t.value.length,
+          })
+        }
+      }
+
+      if (t.upper === 'WHERE') {
+        if (fromIdx === null) {
+          diagnostics.push({
+            severity: 'error',
+            source: 'syntax',
+            code: 'CLAUSE_ORDER',
+            message: 'WHERE slicer clause must appear after FROM [Cube]',
+            startLine: t.line,
+            startCol: t.col,
+            endLine: t.line,
+            endCol: t.col + t.value.length,
+          })
+        }
+        if (whereIdx === null) {
+          whereIdx = i
+          const next = sig[i + 1]
+          if (!next || (next.type === 'word' && next.upper === 'CELL') || next.value === ';') {
+            diagnostics.push({
+              severity: 'error',
+              source: 'syntax',
+              code: 'EMPTY_WHERE',
+              message: 'WHERE slicer clause is missing a member or tuple filter',
+              startLine: t.line,
+              startCol: t.col,
+              endLine: t.line,
+              endCol: t.col + t.value.length,
+            })
+          }
+        } else {
+          diagnostics.push({
+            severity: 'error',
+            source: 'syntax',
+            code: 'DUPLICATE_WHERE',
+            message: 'Duplicate top-level WHERE clause',
+            startLine: t.line,
+            startCol: t.col,
+            endLine: t.line,
+            endCol: t.col + t.value.length,
+          })
+        }
+      }
+
+      if (t.upper === 'HAVING') {
+        if (fromIdx !== null && i > fromIdx) {
+          diagnostics.push({
+            severity: 'error',
+            source: 'syntax',
+            code: 'CLAUSE_ORDER',
+            message: 'HAVING filter belongs inside an axis clause before FROM',
+            startLine: t.line,
+            startCol: t.col,
+            endLine: t.line,
+            endCol: t.col + t.value.length,
+          })
+        }
+        const next = sig[i + 1]
+        if (!next || (next.type === 'word' && (next.upper === 'ON' || next.upper === 'DIMENSION'))) {
+          diagnostics.push({
+            severity: 'error',
+            source: 'syntax',
+            code: 'EMPTY_HAVING',
+            message: 'HAVING is missing a boolean filter expression',
+            startLine: t.line,
+            startCol: t.col,
+            endLine: t.line,
+            endCol: t.col + t.value.length,
+          })
+        }
+      }
+
+      if (t.upper === 'CELL' && sig[i + 1]?.upper === 'PROPERTIES' && fromIdx === null) {
+        diagnostics.push({
+          severity: 'error',
+          source: 'syntax',
+          code: 'CLAUSE_ORDER',
+          message: 'CELL PROPERTIES must appear after FROM [Cube]',
+          startLine: t.line,
+          startCol: t.col,
+          endLine: sig[i + 1].line,
+          endCol: sig[i + 1].col + sig[i + 1].value.length,
+        })
+      }
 
       // Validate WITH MEMBER / WITH SET definitions & collect declared names
       if (t.upper === 'MEMBER' || t.upper === 'SET') {
@@ -1165,9 +1506,68 @@ export function validateMdxSyntax(mdx: string, cubes: CubeMeta[] = []): MdxDiagn
       }
 
       if (t.upper === 'ON' && sig[i + 1]) {
+        if (whereIdx !== null) {
+          diagnostics.push({
+            severity: 'error',
+            source: 'syntax',
+            code: 'SLICER_WITH_AXIS',
+            message: 'WHERE slicer cannot include an ON axis specification',
+            startLine: t.line,
+            startCol: t.col,
+            endLine: sig[i + 1].line,
+            endCol: sig[i + 1].col + sig[i + 1].value.length,
+          })
+        }
+
+        const prevSig = sig[i - 1]
+        if (
+          !prevSig ||
+          (prevSig.type === 'punct' && prevSig.value === ',') ||
+          (prevSig.type === 'word' && (prevSig.upper === 'SELECT' || prevSig.upper === 'EMPTY'))
+        ) {
+          diagnostics.push({
+            severity: 'error',
+            source: 'syntax',
+            code: 'EMPTY_AXIS_EXPR',
+            message: `Missing set or tuple expression before ON ${sig[i + 1].value}`,
+            startLine: t.line,
+            startCol: t.col,
+            endLine: sig[i + 1].line,
+            endCol: sig[i + 1].col + sig[i + 1].value.length,
+          })
+        }
+
         const axisTok = sig[i + 1]
         const rawAxis = axisTok.upper
-        if (rawAxis !== 'AXIS' && !MDX_VALID_AXIS_NAMES.has(rawAxis)) {
+        let resolvedAxisName: string | null = null
+        let endTok: MdxLexToken = axisTok
+
+        if (rawAxis === 'AXIS') {
+          const openP = sig[i + 2]
+          const numTok = sig[i + 3]
+          const closeP = sig[i + 4]
+          if (
+            openP?.value === '(' &&
+            numTok?.type === 'number' &&
+            closeP?.value === ')' &&
+            AXIS_INDEX_TO_NAME[Number(numTok.value)]
+          ) {
+            resolvedAxisName = AXIS_INDEX_TO_NAME[Number(numTok.value)]
+            endTok = closeP
+          } else {
+            const spanEnd = closeP?.value === ')' ? closeP : numTok ?? openP ?? axisTok
+            diagnostics.push({
+              severity: 'error',
+              source: 'syntax',
+              code: 'INVALID_AXIS_INDEX',
+              message: 'AXIS(n) requires an integer axis index between 0 and 4',
+              startLine: axisTok.line,
+              startCol: axisTok.col,
+              endLine: spanEnd.line,
+              endCol: spanEnd.col + spanEnd.value.length,
+            })
+          }
+        } else if (!MDX_VALID_AXIS_NAMES.has(rawAxis)) {
           diagnostics.push({
             severity: 'error',
             source: 'syntax',
@@ -1179,35 +1579,54 @@ export function validateMdxSyntax(mdx: string, cubes: CubeMeta[] = []): MdxDiagn
             endCol: axisTok.col + axisTok.value.length,
           })
         } else {
-          const axisName =
-            rawAxis === '0'
-              ? 'COLUMNS'
-              : rawAxis === '1'
-                ? 'ROWS'
-                : rawAxis === '2'
-                  ? 'PAGES'
-                  : rawAxis === '3'
-                    ? 'CHAPTERS'
-                    : rawAxis === '4'
-                      ? 'SECTIONS'
-                      : rawAxis
-          if (axesSeen.has(axisName)) {
+          resolvedAxisName = AXIS_INDEX_TO_NAME[Number(rawAxis)] ?? rawAxis
+        }
+
+        if (resolvedAxisName) {
+          if (axesSeen.has(resolvedAxisName)) {
             diagnostics.push({
               severity: 'error',
               source: 'syntax',
               code: 'DUPLICATE_AXIS',
-              message: `Duplicate axis binding ON ${axisName}`,
+              message: `Duplicate axis binding ON ${resolvedAxisName}`,
               startLine: axisTok.line,
               startCol: axisTok.col,
-              endLine: axisTok.line,
-              endCol: axisTok.col + axisTok.value.length,
+              endLine: endTok.line,
+              endCol: endTok.col + endTok.value.length,
             })
           } else {
-            axesSeen.set(axisName, axisTok)
+            axesSeen.set(resolvedAxisName, axisTok)
           }
         }
       }
     }
+  }
+
+  const hasSelect = selectIdx !== null
+  if (hasDrillthrough && !hasSelect) {
+    diagnostics.push({
+      severity: 'error',
+      source: 'syntax',
+      code: 'DRILLTHROUGH_MISSING_SELECT',
+      message: 'DRILLTHROUGH statement requires an inner SELECT ... FROM [Cube] query',
+      startLine: first.line,
+      startCol: first.col,
+      endLine: first.line,
+      endCol: first.col + first.value.length,
+    })
+  }
+
+  if (hasSelect && axesSeen.size === 0 && fromToken) {
+    diagnostics.push({
+      severity: 'error',
+      source: 'syntax',
+      code: 'MISSING_AXES',
+      message: 'SELECT query must bind at least one axis (e.g. ON COLUMNS)',
+      startLine: sig[selectIdx!].line,
+      startCol: sig[selectIdx!].col,
+      endLine: sig[selectIdx!].line,
+      endCol: sig[selectIdx!].col + sig[selectIdx!].value.length,
+    })
   }
 
   if (hasSelect && !fromToken) {
@@ -1216,15 +1635,15 @@ export function validateMdxSyntax(mdx: string, cubes: CubeMeta[] = []): MdxDiagn
       source: 'syntax',
       code: 'MISSING_FROM',
       message: 'SELECT query is missing a FROM [Cube] clause',
-      startLine: first.line,
-      startCol: first.col,
-      endLine: first.line,
-      endCol: first.col + first.value.length,
+      startLine: sig[selectIdx!].line,
+      startCol: sig[selectIdx!].col,
+      endLine: sig[selectIdx!].line,
+      endCol: sig[selectIdx!].col + sig[selectIdx!].value.length,
     })
   } else if (fromToken) {
-    const fromIdx = sig.indexOf(fromToken)
-    const cubeTok = sig[fromIdx + 1]
-    if (!cubeTok || (cubeTok.type !== 'bracket' && cubeTok.type !== 'word')) {
+    const fIdx = sig.indexOf(fromToken)
+    const cubeTok = sig[fIdx + 1]
+    if (!cubeTok || (cubeTok.type !== 'bracket' && cubeTok.type !== 'word' && cubeTok.value !== '(')) {
       diagnostics.push({
         severity: 'error',
         source: 'syntax',
@@ -1252,31 +1671,73 @@ export function validateMdxSyntax(mdx: string, cubes: CubeMeta[] = []): MdxDiagn
     })
   }
 
-  // 3. Semantic cube, measure, dimension & level verification when schema metadata is loaded
+  // Contiguous axis check beyond COLUMNS/ROWS (e.g., PAGES without ROWS)
+  for (const [axisName, axisTok] of axesSeen.entries()) {
+    const idx = AXIS_NAME_TO_INDEX[axisName]
+    if (idx >= 2) {
+      const prevAxis = AXIS_INDEX_TO_NAME[idx - 1]
+      if (!axesSeen.has(prevAxis)) {
+        diagnostics.push({
+          severity: 'error',
+          source: 'syntax',
+          code: 'SKIPPED_AXIS_GAP',
+          message: `ON ${axisName} requires lower axis ON ${prevAxis} to be defined first`,
+          startLine: axisTok.line,
+          startCol: axisTok.col,
+          endLine: axisTok.line,
+          endCol: axisTok.col + axisTok.value.length,
+        })
+      }
+    }
+  }
+
+  // 3. Semantic cube, measure, dimension & level verification + nearest-match Quick Fix when schema metadata is loaded
   if (cubes.length > 0 && fromToken) {
-    const fromIdx = sig.indexOf(fromToken)
-    const cubeTok = sig[fromIdx + 1]
+    const fIdx = sig.indexOf(fromToken)
+    const cubeTok = sig[fIdx + 1]
     let targetCube: CubeMeta | undefined
     if (cubeTok && (cubeTok.type === 'bracket' || cubeTok.type === 'word')) {
       const rawCubeName =
         cubeTok.type === 'bracket' ? unquoteBracket(cubeTok.value) : cubeTok.value
       targetCube = cubes.find((c) => c.name.toLowerCase() === rawCubeName.toLowerCase())
       if (!targetCube) {
+        const closestCube = findClosestCandidate(
+          rawCubeName,
+          cubes.map((c) => c.name),
+        )
         diagnostics.push({
           severity: 'warning',
           source: 'semantic',
           code: 'UNKNOWN_CUBE',
-          message: `Cube '${rawCubeName}' is not in currently loaded schemas (${cubes.map((c) => c.name).join(', ')})`,
+          message: closestCube
+            ? `Cube '${rawCubeName}' is not in currently loaded schemas — Did you mean '[${closestCube}]'?`
+            : `Cube '${rawCubeName}' is not in currently loaded schemas (${cubes.map((c) => c.name).join(', ')})`,
           startLine: cubeTok.line,
           startCol: cubeTok.col,
           endLine: cubeTok.line,
           endCol: cubeTok.col + cubeTok.value.length,
+          ...(closestCube
+            ? {
+                quickFix: {
+                  title: `Replace with '[${closestCube}]'`,
+                  replacement: escapeMdxBracket(closestCube),
+                  startLine: cubeTok.line,
+                  startCol: cubeTok.col,
+                  endLine: cubeTok.line,
+                  endCol: cubeTok.col + cubeTok.value.length,
+                },
+              }
+            : {}),
         })
       }
     }
 
     if (targetCube) {
       const knownMeasures = new Set(targetCube.measures.map((m) => m.name.toLowerCase()))
+      const allMeasureCandidates = [
+        ...targetCube.measures.map((m) => m.name),
+        ...Array.from(withDeclaredMeasures),
+      ]
       const dimMap = new Map(targetCube.dimensions.map((d) => [d.name.toLowerCase(), d]))
 
       // Scan bracket chains `[A].[B]...` across the statement (skipping the cube name after FROM)
@@ -1307,15 +1768,30 @@ export function validateMdxSyntax(mdx: string, cubes: CubeMeta[] = []): MdxDiagn
                 !knownMeasures.has(mLower) &&
                 !withDeclaredMeasures.has(mLower)
               ) {
+                const closestMeasure = findClosestCandidate(measureName, allMeasureCandidates)
                 diagnostics.push({
                   severity: 'warning',
                   source: 'semantic',
                   code: 'UNKNOWN_MEASURE',
-                  message: `Unknown measure '[Measures].[${measureName}]' on cube '${targetCube.name}'`,
+                  message: closestMeasure
+                    ? `Unknown measure '[Measures].[${measureName}]' on cube '${targetCube.name}' — Did you mean '[Measures].[${closestMeasure}]'?`
+                    : `Unknown measure '[Measures].[${measureName}]' on cube '${targetCube.name}'`,
                   startLine: mTok.line,
                   startCol: mTok.col,
                   endLine: mTok.line,
                   endCol: mTok.col + mTok.value.length,
+                  ...(closestMeasure
+                    ? {
+                        quickFix: {
+                          title: `Replace with '${escapeMdxBracket(closestMeasure)}'`,
+                          replacement: escapeMdxBracket(closestMeasure),
+                          startLine: mTok.line,
+                          startCol: mTok.col,
+                          endLine: mTok.line,
+                          endCol: mTok.col + mTok.value.length,
+                        },
+                      }
+                    : {}),
                 })
               }
             }
@@ -1324,17 +1800,34 @@ export function validateMdxSyntax(mdx: string, cubes: CubeMeta[] = []): MdxDiagn
           } else if (chain.length >= 2 || (chain.length === 1 && dimMap.size > 0 && !headLower.startsWith('all'))) {
             const dim = dimMap.get(headLower)
             if (!dim) {
-              // Single bracket outside FROM may be a WITH SET alias or member literal; only warn on multi-segment chains or unknown non-set roots
               if (chain.length >= 2) {
+                const closestDim = findClosestCandidate(
+                  head,
+                  targetCube.dimensions.map((d) => d.name),
+                )
                 diagnostics.push({
                   severity: 'warning',
                   source: 'semantic',
                   code: 'UNKNOWN_DIMENSION',
-                  message: `Unknown dimension '[${head}]' on cube '${targetCube.name}'`,
+                  message: closestDim
+                    ? `Unknown dimension '[${head}]' on cube '${targetCube.name}' — Did you mean '[${closestDim}]'?`
+                    : `Unknown dimension '[${head}]' on cube '${targetCube.name}'`,
                   startLine: chain[0].line,
                   startCol: chain[0].col,
                   endLine: chain[0].line,
                   endCol: chain[0].col + chain[0].value.length,
+                  ...(closestDim
+                    ? {
+                        quickFix: {
+                          title: `Replace with '${escapeMdxBracket(closestDim)}'`,
+                          replacement: escapeMdxBracket(closestDim),
+                          startLine: chain[0].line,
+                          startCol: chain[0].col,
+                          endLine: chain[0].line,
+                          endCol: chain[0].col + chain[0].value.length,
+                        },
+                      }
+                    : {}),
                 })
               }
             } else if (chain.length >= 2) {
@@ -1344,7 +1837,6 @@ export function validateMdxSyntax(mdx: string, cubes: CubeMeta[] = []): MdxDiagn
               const matchedHier = hiers.find((h) => h.name.toLowerCase() === secondLower)
 
               if (chain.length === 2) {
-                // Can be `[Dim].[Level]`, `[Dim].[Hierarchy]` (followed by `.Members`), or `[Dim].[All Dim]`
                 const matchesLevel = hiers.some((h) =>
                   h.levels.some((l) => l.name.toLowerCase() === secondLower),
                 )
@@ -1354,15 +1846,34 @@ export function validateMdxSyntax(mdx: string, cubes: CubeMeta[] = []): MdxDiagn
                 const isMemberValueProp =
                   propWord !== null && propWord !== 'MEMBERS' && propWord !== 'ALLMEMBERS'
                 if (!matchesLevel && !matchedHier && !isAllMember && !isMemberValueProp) {
+                  const candidates = [
+                    ...hiers.map((h) => h.name),
+                    ...hiers.flatMap((h) => h.levels.map((l) => l.name)),
+                  ]
+                  const closestLvl = findClosestCandidate(second, candidates)
                   diagnostics.push({
                     severity: 'warning',
                     source: 'semantic',
                     code: 'UNKNOWN_LEVEL',
-                    message: `Unknown level or hierarchy '[${dim.name}].[${second}]' on cube '${targetCube.name}'`,
+                    message: closestLvl
+                      ? `Unknown level or hierarchy '[${dim.name}].[${second}]' on cube '${targetCube.name}' — Did you mean '[${closestLvl}]'?`
+                      : `Unknown level or hierarchy '[${dim.name}].[${second}]' on cube '${targetCube.name}'`,
                     startLine: chain[1].line,
                     startCol: chain[1].col,
                     endLine: chain[1].line,
                     endCol: chain[1].col + chain[1].value.length,
+                    ...(closestLvl
+                      ? {
+                          quickFix: {
+                            title: `Replace with '${escapeMdxBracket(closestLvl)}'`,
+                            replacement: escapeMdxBracket(closestLvl),
+                            startLine: chain[1].line,
+                            startCol: chain[1].col,
+                            endLine: chain[1].line,
+                            endCol: chain[1].col + chain[1].value.length,
+                          },
+                        }
+                      : {}),
                   })
                 }
               } else if (chain.length >= 3) {
@@ -1371,20 +1882,37 @@ export function validateMdxSyntax(mdx: string, cubes: CubeMeta[] = []): MdxDiagn
                 if (matchedHier) {
                   const hasLvl = matchedHier.levels.some((l) => l.name.toLowerCase() === thirdLower)
                   const isAll = thirdLower.startsWith('all') || thirdLower === '(all)'
-                  // Also allow member value lookup when 2nd segment is a level name (e.g. `[Time].[Year].[2025]`)
                   const secondIsLevel = matchedHier.levels.some(
                     (l) => l.name.toLowerCase() === secondLower,
                   )
                   if (!hasLvl && !isAll && !secondIsLevel) {
+                    const closestLvl = findClosestCandidate(
+                      third,
+                      matchedHier.levels.map((l) => l.name),
+                    )
                     diagnostics.push({
                       severity: 'warning',
                       source: 'semantic',
                       code: 'UNKNOWN_HIERARCHY_LEVEL',
-                      message: `Unknown level '[${third}]' in hierarchy '[${dim.name}].[${matchedHier.name}]'`,
+                      message: closestLvl
+                        ? `Unknown level '[${third}]' in hierarchy '[${dim.name}].[${matchedHier.name}]' — Did you mean '[${closestLvl}]'?`
+                        : `Unknown level '[${third}]' in hierarchy '[${dim.name}].[${matchedHier.name}]'`,
                       startLine: chain[2].line,
                       startCol: chain[2].col,
                       endLine: chain[2].line,
                       endCol: chain[2].col + chain[2].value.length,
+                      ...(closestLvl
+                        ? {
+                            quickFix: {
+                              title: `Replace with '${escapeMdxBracket(closestLvl)}'`,
+                              replacement: escapeMdxBracket(closestLvl),
+                              startLine: chain[2].line,
+                              startCol: chain[2].col,
+                              endLine: chain[2].line,
+                              endCol: chain[2].col + chain[2].value.length,
+                            },
+                          }
+                        : {}),
                     })
                   }
                 }
@@ -1595,10 +2123,15 @@ export function getMdxHoverMarkdown(
 
 let mdxRegistered = false
 let cubesProvider: () => CubeMeta[] = () => []
+const diagnosticsByUri = new Map<string, MdxDiagnostic[]>()
+
+export function setMdxDiagnosticsForUri(uri: string, items: MdxDiagnostic[]): void {
+  diagnosticsByUri.set(uri, items)
+}
 
 /**
  * Register the `mdx` Monarch grammar, bracket configuration, semantic themes,
- * contextual autocompletion, and hover tooltips once per Monaco runtime.
+ * contextual autocompletion, hover tooltips, and Quick Fix code actions once per Monaco runtime.
  */
 export function registerMdxLanguage(
   monacoApi: typeof import('monaco-editor/editor/editor.api'),
@@ -1627,7 +2160,11 @@ export function registerMdxLanguage(
       { token: 'comment', foreground: '64748B', fontStyle: 'italic' },
       { token: 'operator', foreground: '475569' },
     ],
-    colors: {},
+    colors: {
+      'editorError.foreground': '#B91C1C',
+      'editorWarning.foreground': '#B45309',
+      'editorInfo.foreground': '#1D4ED8',
+    },
   })
 
   monacoApi.editor?.defineTheme?.('olap-mdx-dark', {
@@ -1648,7 +2185,11 @@ export function registerMdxLanguage(
       { token: 'comment', foreground: '94A3B8', fontStyle: 'italic' },
       { token: 'operator', foreground: 'CBD5E1' },
     ],
-    colors: {},
+    colors: {
+      'editorError.foreground': '#F87171',
+      'editorWarning.foreground': '#FBBF24',
+      'editorInfo.foreground': '#60A5FA',
+    },
   })
 
   monacoApi.languages?.register?.({ id: 'mdx' })
@@ -1780,6 +2321,48 @@ export function registerMdxLanguage(
       return {
         contents: [{ value: md }],
       }
+    },
+  })
+
+  monacoApi.languages?.registerCodeActionProvider?.('mdx', {
+    provideCodeActions(model, range) {
+      const key = model.uri?.toString?.() ?? ''
+      const diags = diagnosticsByUri.get(key) ?? []
+      const actions = diags
+        .filter((d) => {
+          if (!d.quickFix) return false
+          return (
+            d.endLine >= range.startLineNumber &&
+            d.startLine <= range.endLineNumber &&
+            d.endCol >= range.startColumn &&
+            d.startCol <= range.endColumn
+          )
+        })
+        .map((d) => ({
+          title: d.quickFix!.title,
+          kind: 'quickfix',
+          isPreferred: true,
+          edit: {
+            edits: [
+              {
+                resource: model.uri,
+                versionId:
+                  (model as unknown as { getVersionId?: () => number }).getVersionId?.() ??
+                  undefined,
+                textEdit: {
+                  range: {
+                    startLineNumber: d.quickFix!.startLine,
+                    startColumn: d.quickFix!.startCol,
+                    endLineNumber: d.quickFix!.endLine,
+                    endColumn: d.quickFix!.endCol,
+                  },
+                  text: d.quickFix!.replacement,
+                },
+              },
+            ],
+          },
+        }))
+      return { actions, dispose() {} }
     },
   })
 }

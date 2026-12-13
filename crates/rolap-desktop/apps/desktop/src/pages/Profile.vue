@@ -5,6 +5,7 @@ import { useToast } from '@/composables/useToast'
 import { invoke } from '@/lib/tauri'
 import { buildProfile } from '@/lib/profile'
 import ProfilePanel from '@/components/ProfilePanel.vue'
+import SchemaPicker from '@/components/SchemaPicker.vue'
 import { useBreadcrumbs } from '@/composables/useBreadcrumbs'
 
 const store = useSchemaStore()
@@ -13,6 +14,14 @@ const { setBreadcrumbs } = useBreadcrumbs()
 
 const cubes = ref<any[]>([])
 const loading = ref(false)
+
+const selectSchemaFile = async (path: string) => {
+  try {
+    await store.selectFile(path)
+  } catch {
+    toast.error('Could not open the selected schema file')
+  }
+}
 
 onMounted(async () => {
   setBreadcrumbs([{ label: 'Profile', to: '/profile' }])
@@ -28,7 +37,7 @@ onMounted(async () => {
       toast.error('Could not open the first schema file')
     }
   }
-  loadProfile()
+  await loadProfile()
 })
 
 watch(
@@ -60,11 +69,21 @@ const loadProfile = async () => {
 
 <template>
   <div class="space-y-4">
-    <div class="flex items-center justify-between">
-      <h1 class="text-lg font-semibold tracking-tight">Profile</h1>
-      <p class="text-sm text-muted-foreground">
-        Schema model — unavailable values are shown as “—”, never invented.
-      </p>
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h1 class="text-lg font-semibold tracking-tight">Profile</h1>
+        <p class="text-sm text-muted-foreground">
+          Schema model — unavailable values are shown as “—”, never invented.
+        </p>
+      </div>
+      <div v-if="store.files.length > 0" class="flex items-center gap-2">
+        <span class="text-xs text-muted-foreground">Schema:</span>
+        <SchemaPicker
+          :files="store.files"
+          :active-path="store.activePath"
+          @select="selectSchemaFile"
+        />
+      </div>
     </div>
 
     <div v-if="loading" class="p-6 text-center text-xs text-muted-foreground">

@@ -262,37 +262,169 @@ Then, task-specific:
 - Touching the desktop UI → [`plans/DESKTOP-UI-SPEC.md`](plans/DESKTOP-UI-SPEC.md) and [`plans/DESKTOP-UI-PLAN.md`](plans/DESKTOP-UI-PLAN.md), which adapt the DataVu redesign rules (`00_*.md`–`09_*.md` in the sibling DataVu project) to this repo's stack (Tailwind 4, reka-ui, node:test, TanStack v8). The component library, layout system, and theming come from **shadcn-vue-admin** ([https://github.com/Whbbit1999/shadcn-vue-admin](https://github.com/Whbbit1999/shadcn-vue-admin)); check it for new components before building UI. Additional component references: [ui.shadcn.com/blocks](https://ui.shadcn.com/blocks) and [blocks.so](https://blocks.so/).
 - Anything else → [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
-## Task list and plan documents (required)
+## Task list and plan/spec rule (mandatory)
 
-[`Task-List.md`](Task-List.md) at the repository root is the single index of
-work. Every **major task** — anything spanning more than one file or more than
-one session — has a pair of documents under `plans/` and a row in
-`Task-List.md` linking to both:
+[`Task-List.md`](Task-List.md) at the repository root is the single reference task
+list. Every **major task** — anything spanning more than one file or more than
+one session — appears there, and every major task must have a plan/spec:
 
-- **`plans/<TASK>-PLAN.md`** — how it is done: scope, constraints, ordered
-  phases, dependencies, risks, rollback.
-- **`plans/<TASK>-SPEC.md`** — what "done" means: acceptance criteria a
-  reviewer can check, including the exact commands to run.
+- **Phase- or track-level work** points at **`plans/<TASK>-PLAN.md`** (scope,
+  constraints, ordered phases, dependencies, risks, rollback) and
+  **`plans/<TASK>-SPEC.md`** (normative acceptance criteria and exact commands
+  to run).
+- **Individual feature or major tasks** may point at a combined spec at
+  **`plans/tasks/<TASK-ID>-<slug>.md`** (using the task id, e.g.
+  `UJ-GAP-7` → `plans/tasks/UJ-GAP-7-example.md`) authored from the template in
+  [`plans/tasks/README.md`](plans/tasks/README.md).
 
 Rules:
 
-1. A task that changes behaviour without these two files is incomplete, in the
-   same way a feature without a test is incomplete (see §"Test-first").
-2. `Task-List.md` is the only place status is tracked. Use `[ ]` / `[~]` / `[x]`
-   / `[!]` and keep it current in the same change that moves the work — a list
-   that disagrees with the code is worse than no list.
-3. When a plan is fully done, move the pair to `plans/archive/` (keep the
-   names), mark the row done, and update any link. Do not delete it: the
-   alternatives that were rejected are the part a future reader needs.
-4. A design-system or UI task must also name the normative spec it follows, so
-   the visual pass cannot quietly contradict it (today:
-   `plans/DESKTOP-UI-SPEC.md`).
-5. The `crates/rolap-test-harness/PLAN.md`/`SPEC.md` pair predates this rule
+1. A task without a spec is **not ready to start** (same rule as §"Test-first").
+   Write the spec first using `plans/<TASK>-{PLAN,SPEC}.md` or
+   `plans/tasks/README.md`, add the link in [`Task-List.md`](Task-List.md), then
+   implement.
+2. `Task-List.md` is the only place status is tracked (`[ ]` not started · `[~]`
+   in progress · `[x]` done · `[!]` blocked). Keep both the spec and
+   `Task-List.md` updated in the **same commit** as the code — if implementation
+   forces a different contract, update the spec in that same commit.
+3. A design-system or UI task must name the normative spec it follows so visual
+   work cannot contradict it (today: [`plans/DESKTOP-UI-SPEC.md`](plans/DESKTOP-UI-SPEC.md)).
+4. When a phase-level plan is fully shipped and no longer normative, move the
+   pair to `plans/archive/` (keep the names) and update links in `AGENTS.md`,
+   [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), and [`README.md`](README.md).
+5. **Do not delete completed task specs:** they are the record of why the code
+   looks the way it does. When an individual task is done, move its spec to
+   `plans/tasks/archive/` (never delete or rewrite it there) and update links in
+   `AGENTS.md`, `docs/ARCHITECTURE.md`, and `README.md`.
+6. The `crates/rolap-test-harness/PLAN.md`/`SPEC.md` pair predates this rule
    and stays where it is — it is linked by path from several documents. Do not
-   move it to satisfy the convention; add its entry to `Task-List.md` instead.
+   move it to satisfy the convention; keep its entry in `Task-List.md` instead.
    (The root Phase 3 pair was archived on 2026-11-09 as
-   `plans/archive/PLAN.md`/`SPEC.md`; its remaining work lives in
-   `Task-List.md`.)
+   `plans/archive/PLAN.md`/`SPEC.md`; its remaining work lives in `Task-List.md`.)
+
+## Mandatory 6-Stage Feature Delivery Flow
+
+Every new feature or major enhancement in **OLAP Reaver** (`rolap-server` /
+`rolap-desktop`) must follow this exact 6-stage engineering sequence in order.
+Never write feature implementation code before Stages 1–5 are documented in the
+task's spec file:
+
+```text
+  [1. UI/UX Design] ──▶ [2. DB & Persistence Design] ──▶ [3. Central Event Dispatcher & Audit Log]
+                                                                          │
+  [6. Implementation & Verification] ◀── [5. PLAN/SPEC in plans/] ◀───────┴── [4. Test Design]
+```
+
+### Stage 1 — UI/UX Design (mandatory for every user-facing feature)
+
+Complete a lightweight UI/UX Design section inside the task spec before writing
+Vue code (following [`plans/DESKTOP-UI-SPEC.md`](plans/DESKTOP-UI-SPEC.md)).
+Keep every surface compact, keyboard-friendly, and directly applicable to a
+daily OLAP / data-engineering workflow:
+
+1. **Shell & Viewport Budget:** Include an ASCII layout/wireframe sketch showing
+   how the view fits inside the compact OLAP Reaver shell (sidebar + `44 px`
+   tabbed header + `32 px` breadcrumb/action strip + `26 px`
+   `status-bar.vue`) at `1440×900` and `900×640` — no stacked ribbon bars or
+   permanent banners.
+2. **≤3-Click Happy Path + Smart Defaults:** Define entry points (`Ctrl/Mod+K`
+   Command Palette, contextual route tab, toolbar toggle, or `CubeExplorer`
+   action) and zero-config defaults so useful output renders immediately without
+   a mandatory wizard.
+3. **Full State Matrix:** Specify all 6 states before coding — **Default**,
+   **Empty / Not Applicable**, **Loading + Cancel (`Esc` / cancel bar)**,
+   **Honest Degraded / Capped** (governor or non-additive total caps), **Error**
+   (`crate::fault::Fault` with remediation), and **Community Locked**
+   (`LicenseModal.vue` / paid connector gate per `ADR-0025`).
+4. **Keyboard & Handy Engineer Outputs:** Specify keyboard navigation, focus
+   return, and practical hand-offs (Copy MDX, Copy SQL, Copy JSON,
+   CSV/`.xlsx`/`.odc`/`.pbids` export, Cell Drillthrough).
+5. **Design-System Check:** Semantic tokens only (zero hard-coded hex/rgb/hsl or
+   Tailwind palette shades — enforced by `tokens-hardcoded.test.ts` / `T-UNIT-04`),
+   WCAG AA 4.5:1 contrast in light and dark themes, `tabular-nums` for metrics,
+   single-elevation flat surfaces, and zero static pill clutter.
+
+### Stage 2 — Database & Persistence Design
+
+Specify every durable or cached storage touchpoint before writing code:
+
+1. **Control-Plane Metadata DB (`crates/rolap-audit` — Turso/libSQL default &
+   Postgres HA):** Document `CREATE TABLE IF NOT EXISTS ...` DDL, primary keys,
+   indexes, bounded retention caps, and parity across `TursoSink` and
+   `PostgresSink` (`ADR-0003`, `ADR-0019`). Never introduce a new database
+   technology without an ADR.
+2. **Desktop Config & Browser Fallback (`OlapAssist.yaml` / `localStorage`):**
+   Document non-secret YAML additions (`crates/rolap-desktop/src/config.rs`),
+   OS Keychain entries (`credentials.rs`, `ADR-0014`), and versioned frontend
+   `localStorage` fallback keys with corrupt-payload recovery for browser preview
+   mode.
+3. **Privacy, Secrets & RLS Invariants:** Never persist plaintext DB/server
+   passwords without explicit opt-in, never log credentials, and never share
+   unkeyed cached rows across RLS principals (`ADR-0001`).
+4. **Explicit "No DB Change" Declaration:** If a feature requires no new tables or
+   config fields, state **"No new DB tables or config schema changes"**
+   explicitly with rationale in the spec.
+
+### Stage 3 — Central Event Dispatcher & Audit Log Dispatch
+
+Every meaningful user action and backend command must dispatch structured events
+through the central observability pipeline (`ADR-0022`):
+
+1. **Frontend Central Bus (`apps/desktop/src/lib/events.ts`):** Define typed
+   `OlapEventType` names (`<domain>:<action>`, e.g. `query:executed`,
+   `pivot:exported`, `schema:saved`) and emit via `emitWorkspaceEvent(...)`
+   (which mirrors automatically into `eventDispatcher.ts` `clientEventDispatcher`
+   and bridges auditable errors/events to `log_frontend_event` → `app.log.<date>`
+   with canonical `eventId` / `requestId`). Do not add competing event buses.
+2. **Backend Audit & Stream (`crates/rolap-audit`):** Dispatch server domain and
+   lifecycle events through `EventDispatcher::dispatch_and_persist(...)` →
+   `CentralAuditManager` (`system_events` + `query_log`) and SSE
+   `/logs/events/stream`.
+3. **Redaction & Noise Control:** Rely on automatic recursive scrubbing
+   (`redactStringSecrets` / `rolap_logging::redact_secret`); never include raw
+   passwords, tokens, or unredacted cell dumps, and debounce noisy keystroke or
+   hover events.
+
+### Stage 4 — Test Design
+
+Design the complete verification matrix before implementation:
+
+1. **Unit & Pure-Logic Tests (`apps/desktop/src/lib/*.test.ts` & Rust
+   `#[cfg(test)]`):** Parsers, IR lowering, SQL dialects, filter/pivot transforms,
+   malformed/empty inputs, and privacy/redaction guards.
+2. **Event & Audit Dispatch Tests:** Assert expected `emitWorkspaceEvent` /
+   `EventDispatcher` events and secret scrubbing.
+3. **UI, Token & Accessibility Checks:** State matrix coverage, keyboard nav,
+   semantic token compliance (`tokens-hardcoded.test.ts`), and light/dark WCAG AA
+   (`e2e/regressions/accessibility.spec.ts`).
+4. **End-to-End & Corpus Journeys:** Playwright journeys
+   (`crates/rolap-desktop/apps/desktop/e2e/journeys/*.spec.ts`, executed via
+   `playwright.no-webserver.config.ts`) and MDX/DAX corpus cases
+   (`test-workspace/tests/{mdx,dax}/` + `rolap-test-harness`).
+
+### Stage 5 — PLAN / SPEC in `plans/` & `Task-List.md`
+
+- Author `plans/tasks/<TASK-ID>-<slug>.md` (or `plans/<TASK>-PLAN.md` +
+  `plans/<TASK>-SPEC.md` for phase-level work) capturing Stages 1–4 plus Goal,
+  Scope, Out of Scope, Acceptance, and Risks.
+- Register the task and link its spec in [`Task-List.md`](Task-List.md) before
+  writing feature code.
+
+### Stage 6 — Implementation & Full Verification
+
+- Implement backend migrations/commands, central event wiring, pure logic, Vue
+  components, and tests strictly matching the spec; update the spec and
+  `Task-List.md` in the same change if any contract evolves.
+- Pass all gates listed in [`Task-List.md` § Gate for any task marked done](Task-List.md#gate-for-any-task-marked-done):
+  `npm test`, `bun run --filter=@rolap/desktop typecheck`, `npm run build`,
+  Playwright `playwright.no-webserver.config.ts`, and `scripts/cargo.ps1` / CI
+  (`fmt`, `clippy`, `cargo test --workspace`).
+
+### UI/UX Design-First Rule (summary — enforced by Stage 1 above)
+
+All user-facing features (Pivot Builder, Cube Designer/Wizard, MDX Console, XMLA/Flight
+Explorer, Schema & Profile tools, Connections, Plans & Licensing, Lakehouse, and Logs)
+must pass Stage 1 before Vue implementation.
 
 ## Hard rules (violating these is a correctness or trust problem, not a style one)
 

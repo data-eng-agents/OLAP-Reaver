@@ -213,3 +213,116 @@ test('getMdxHoverMarkdown resolves measure, cube, and dimension level details', 
   assert.ok(cHover?.includes('rolap_sales.fact_orders'))
   assert.ok(MDX_SNIPPETS.length >= 4)
 })
+
+import { readdirSync, readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
+
+test('validateMdxSyntax catches advanced clause ordering, duplicate clauses, gaps, operators, and ON AXIS(n)', () => {
+  const fromBeforeSelect = validateMdxSyntax('FROM [Sales] SELECT {[Measures].[Unit Sales]} ON COLUMNS')
+  assert.ok(fromBeforeSelect.some((d) => d.code === 'CLAUSE_ORDER' || d.code === 'INVALID_START'))
+
+  const withAfterSelect = validateMdxSyntax(
+    'SELECT {[Measures].[Unit Sales]} ON COLUMNS FROM [Sales] WITH MEMBER [Measures].[X] AS 1',
+  )
+  assert.ok(withAfterSelect.some((d) => d.code === 'WITH_AFTER_SELECT'))
+
+  const whereBeforeFrom = validateMdxSyntax(
+    'SELECT {[Measures].[Unit Sales]} ON COLUMNS WHERE ([Time].[1997]) FROM [Sales]',
+  )
+  assert.ok(whereBeforeFrom.some((d) => d.code === 'CLAUSE_ORDER'))
+
+  const dupSelect = validateMdxSyntax(
+    'SELECT {[Measures].[Unit Sales]} ON COLUMNS SELECT {[Product].[Brand].Members} ON ROWS FROM [Sales]',
+  )
+  assert.ok(dupSelect.some((d) => d.code === 'DUPLICATE_SELECT'))
+
+  // Subselects inside FROM (...) must remain valid with zero errors
+  const validSubselect = validateMdxSyntax(
+    'SELECT {[Measures].[Unit Sales]} ON COLUMNS FROM (SELECT {[Product].[Brand].Members} ON COLUMNS FROM [Sales])',
+  )
+  assert.equal(validSubselect.length, 0)
+
+  const missingAxes = validateMdxSyntax('SELECT FROM [Sales]')
+  assert.ok(missingAxes.some((d) => d.code === 'MISSING_AXES'))
+
+  const emptyAxis = validateMdxSyntax('SELECT NON EMPTY ON COLUMNS FROM [Sales]')
+  assert.ok(emptyAxis.some((d) => d.code === 'EMPTY_AXIS_EXPR'))
+
+  const emptyWhere = validateMdxSyntax('SELECT {[Measures].[Unit Sales]} ON COLUMNS FROM [Sales] WHERE')
+  assert.ok(emptyWhere.some((d) => d.code === 'EMPTY_WHERE'))
+
+  const badAxisIndex = validateMdxSyntax('SELECT {[Measures].[Unit Sales]} ON AXIS(9) FROM [Sales]')
+  assert.ok(badAxisIndex.some((d) => d.code === 'INVALID_AXIS_INDEX'))
+
+  const validAxisIndex = validateMdxSyntax(
+    'SELECT {[Measures].[Unit Sales]} ON AXIS(0), {[Product].[Brand].Members} ON AXIS(1) FROM [Sales]',
+    [SAMPLE_CUBE],
+  )
+  assert.equal(validAxisIndex.length, 0)
+
+  const skippedAxis = validateMdxSyntax(
+    'SELECT {[Measures].[Unit Sales]} ON COLUMNS, {[Product].[Brand].Members} ON PAGES FROM [Sales]',
+  )
+  assert.ok(skippedAxis.some((d) => d.code === 'SKIPPED_AXIS_GAP'))
+
+  const doubleDot = validateMdxSyntax('SELECT {[Measures]..[Unit Sales]} ON COLUMNS FROM [Sales]')
+  assert.ok(doubleDot.some((d) => d.code === 'DOUBLE_DOT' && d.quickFix?.replacement === '.'))
+
+  const consecOp = validateMdxSyntax(
+    'WITH MEMBER [Measures].[Bad] AS [Measures].[Unit Sales] * / 2 SELECT {[Measures].[Bad]} ON COLUMNS FROM [Sales]',
+  )
+  assert.ok(consecOp.some((d) => d.code === 'CONSECUTIVE_OPERATOR'))
+})
+
+test('validateMdxSyntax enforces MDX function arity and provides Quick Fix suggestions for typos', () => {
+  const badTopCount = validateMdxSyntax(
+    'SELECT {[Measures].[Unit Sales]} ON COLUMNS, TopCount({[Product].[Brand].Members}) ON ROWS FROM [Sales]',
+    [SAMPLE_CUBE],
+  )
+  assert.ok(badTopCount.some((d) => d.code === 'FUNCTION_ARITY' && /TopCount/i.test(d.message)))
+
+  const badIif = validateMdxSyntax(
+    'WITH MEMBER [Measures].[Flag] AS IIf([Measures].[Unit Sales] > 1, 1) SELECT {[Measures].[Flag]} ON COLUMNS FROM [Sales]',
+    [SAMPLE_CUBE],
+  )
+  assert.ok(badIif.some((d) => d.code === 'FUNCTION_ARITY' && /IIf/i.test(d.message)))
+
+  const measureTypo = validateMdxSyntax(
+    'SELECT {[Measures].[Unti Sales]} ON COLUMNS FROM [Sales]',
+    [SAMPLE_CUBE],
+  )
+  const diag = measureTypo.find((d) => d.code === 'UNKNOWN_MEASURE')
+  assert.ok(diag)
+  assert.match(diag.message, /Unit Sales/)
+  assert.equal(diag.quickFix?.replacement, '[Unit Sales]')
+
+  const cubeTypo = validateMdxSyntax('SELECT {[Measures].[Unit Sales]} ON COLUMNS FROM [Saless]', [
+    SAMPLE_CUBE,
+  ])
+  const cubeDiag = cubeTypo.find((d) => d.code === 'UNKNOWN_CUBE')
+  assert.ok(cubeDiag)
+  assert.equal(cubeDiag.quickFix?.replacement, '[Sales]')
+})
+
+test('validateMdxSyntax has zero false positives across the entire test-workspace MDX corpus', () => {
+  const mdxCorpusRoot = fileURLToPath(new URL('../../../../../../test-workspace/tests/mdx', import.meta.url))
+  const categories = readdirSync(mdxCorpusRoot, { withFileTypes: true }).filter((d) => d.isDirectory())
+  let checkedCount = 0
+  for (const dir of categories) {
+    const dirPath = join(mdxCorpusRoot, dir.name)
+    for (const file of readdirSync(dirPath)) {
+      if (!file.endsWith('.mdx')) continue
+      const content = readFileSync(join(dirPath, file), 'utf8')
+      const diags = validateMdxSyntax(content)
+      assert.equal(
+        diags.length,
+        0,
+        `Unexpected diagnostics for ${dir.name}/${file}: ${JSON.stringify(diags)}`,
+      )
+      checkedCount += 1
+    }
+  }
+  assert.ok(checkedCount >= 15, `Expected at least 15 MDX corpus fixtures, checked ${checkedCount}`)
+})
+

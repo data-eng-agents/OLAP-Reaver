@@ -74,6 +74,7 @@ export interface QueryCancelledPayload {
   tabId?: string
   reason?: string
   requestId?: string | null
+  serverCancelled?: boolean
 }
 
 export interface QueryFailedPayload {

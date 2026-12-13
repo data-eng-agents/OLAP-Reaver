@@ -1,0 +1,383 @@
+name: Release
+
+# Multi-target release pipeline for OLAP Reaver:
+# - Server binaries (rolap-server, rolap, rolap-mcp-stdio): Linux x64/arm64, Windows MSVC, macOS Intel/Apple Silicon
+# - Dashboard Desktop installers (Tauri v2): Windows (.msi, .exe), Linux x64/arm64 (.AppImage, .deb, .rpm), macOS Intel/Apple Silicon (.dmg, .app.tar.gz)
+# - Dashboard Standalone Web SPA tarball (.tar.gz + nginx template)
+# - Multi-arch OCI containers (linux/amd64, linux/arm64) for server + dashboard
+# - Consolidated SHA256SUMS.txt + GitHub Release attachment on tag pushes (v*)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release tag/version label (e.g. v0.1.0)'
+        required: false
+        default: 'v0.1.0'
+      publish_release:
+        description: 'Publish GitHub Release on workflow_dispatch'
+        type: boolean
+        required: false
+        default: false
+      push_docker:
+        description: 'Push OCI images to GHCR'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      publish: ${{ steps.ver.outputs.publish }}
+      push_docker: ${{ steps.ver.outputs.push_docker }}
+    steps:
+      - id: ver
+        shell: bash
+        run: |
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            VER="${{ github.ref_name }}"
+            PUBLISH="true"
+            PUSH_DOCKER="true"
+          else
+            VER="${{ github.event.inputs.version || 'v0.1.0' }}"
+            PUBLISH="${{ github.event.inputs.publish_release || 'false' }}"
+            PUSH_DOCKER="${{ github.event.inputs.push_docker || 'false' }}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "publish=${PUBLISH}" >> "$GITHUB_OUTPUT"
+          echo "push_docker=${PUSH_DOCKER}" >> "$GITHUB_OUTPUT"
+
+  release-server:
+    needs: meta
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            ext: tar.gz
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            ext: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: zip
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            ext: tar.gz
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            ext: tar.gz
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev cmake
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: release-server-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build server, CLI, and MCP binaries
+        shell: bash
+        env:
+          ROLAP_LICENSE_KEY_SECRET: ${{ secrets.ROLAP_LICENSE_KEY_SECRET || '' }}
+        run: |
+          cargo build --release --target ${{ matrix.target }} -p rolap-server --features postgres
+          cargo build --release --target ${{ matrix.target }} -p rolap-cli --bin rolap
+          cargo build --release --target ${{ matrix.target }} -p rolap-mcp --bin rolap-mcp-stdio
+
+      - name: Package server bundle (POSIX)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          PKG="olap-reaver-server-${VERSION}-${TARGET}"
+          mkdir -p "dist/release/${PKG}/bin" "dist/release/${PKG}/packaging" "dist/release/${PKG}/schemas/examples" "dist/release/${PKG}/docs"
+          cp "target/${TARGET}/release/rolap-server" "dist/release/${PKG}/bin/"
+          cp "target/${TARGET}/release/rolap" "dist/release/${PKG}/bin/"
+          cp "target/${TARGET}/release/rolap-mcp-stdio" "dist/release/${PKG}/bin/"
+          cp packaging/rolap.toml.example packaging/rolap-server.service "dist/release/${PKG}/packaging/"
+          cp schemas/examples/*.yaml "dist/release/${PKG}/schemas/examples/"
+          cp docs/DEPLOYMENT.md docs/CLI.md docs/LICENSING.md LICENSE "dist/release/${PKG}/docs/"
+          cp LICENSE "dist/release/${PKG}/"
+          tar -C dist/release -czf "dist/release/${PKG}.tar.gz" "${PKG}"
+          rm -rf "dist/release/${PKG}"
+
+      - name: Package server bundle (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          $pkg = "olap-reaver-server-$env:VERSION-$env:TARGET"
+          $stage = "dist/release/$pkg"
+          New-Item -ItemType Directory -Force -Path "$stage/bin", "$stage/packaging/powerbi", "$stage/schemas/examples", "$stage/docs" | Out-Null
+          Copy-Item "target/$env:TARGET/release/rolap-server.exe" "$stage/bin/"
+          Copy-Item "target/$env:TARGET/release/rolap.exe" "$stage/bin/"
+          Copy-Item "target/$env:TARGET/release/rolap-mcp-stdio.exe" "$stage/bin/"
+          Copy-Item "packaging/install-windows-service.ps1", "packaging/rolap.toml.example" "$stage/packaging/"
+          Copy-Item "packaging/powerbi/*" "$stage/packaging/powerbi/" -Recurse
+          ./scripts/build-powerbi-mez.ps1 -OutDir "$stage/packaging/powerbi/bin"
+          Copy-Item "schemas/examples/*.yaml" "$stage/schemas/examples/"
+          Copy-Item "docs/DEPLOYMENT.md", "docs/CLI.md", "docs/LICENSING.md" "$stage/docs/"
+          Copy-Item "LICENSE" "$stage/"
+          Compress-Archive -Path "$stage" -DestinationPath "dist/release/$pkg.zip" -Force
+          Remove-Item -Recurse -Force "$stage"
+
+      - name: Upload server artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-${{ matrix.target }}
+          path: dist/release/olap-reaver-server-*
+          if-no-files-found: error
+
+  release-dashboard-desktop:
+    needs: meta
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: crates/rolap-desktop/apps/desktop/package-lock.json
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install Linux Tauri dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            rpm \
+            xdg-utils
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: release-desktop-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Verify frontend tests and build
+        working-directory: crates/rolap-desktop/apps/desktop
+        run: |
+          npm ci
+          npm test
+          npm run typecheck
+
+      - name: Build OLAP Reaver Tauri installers
+        working-directory: crates/rolap-desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          npx --prefix apps/desktop tauri build --target ${{ matrix.target }}
+
+      - name: Collect desktop installers
+        shell: bash
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir -p "dist/release/dashboard-${TARGET}"
+          shopt -s globstar nullglob
+          for f in \
+            "target/${TARGET}/release/bundle/msi/"*.msi \
+            "target/${TARGET}/release/bundle/nsis/"*.exe \
+            "target/${TARGET}/release/bundle/deb/"*.deb \
+            "target/${TARGET}/release/bundle/rpm/"*.rpm \
+            "target/${TARGET}/release/bundle/appimage/"*.AppImage \
+            "target/${TARGET}/release/bundle/dmg/"*.dmg \
+            "target/${TARGET}/release/bundle/macos/"*.app.tar.gz \
+            "target/${TARGET}/release/bundle/"**/*.sig; do
+            cp "$f" "dist/release/dashboard-${TARGET}/"
+          done
+          ls -la "dist/release/dashboard-${TARGET}/"
+
+      - name: Upload desktop bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dashboard-desktop-${{ matrix.target }}
+          path: dist/release/dashboard-${{ matrix.target }}/*
+          if-no-files-found: error
+
+  release-dashboard-web:
+    needs: meta
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: crates/rolap-desktop/apps/desktop/package-lock.json
+      - name: Build static web SPA
+        working-directory: crates/rolap-desktop/apps/desktop
+        run: |
+          npm ci
+          npm test
+          npm run typecheck
+          npm run build
+      - name: Package standalone web tarball
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          PKG="olap-reaver-dashboard-web-${VERSION}"
+          mkdir -p "dist/release/${PKG}/dist"
+          cp -r crates/rolap-desktop/apps/desktop/dist/. "dist/release/${PKG}/dist/"
+          cp docker/nginx.dashboard.conf "dist/release/${PKG}/nginx.conf"
+          cp LICENSE "dist/release/${PKG}/"
+          tar -C dist/release -czf "dist/release/${PKG}.tar.gz" "${PKG}"
+          rm -rf "dist/release/${PKG}"
+      - name: Upload web SPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dashboard-web
+          path: dist/release/olap-reaver-dashboard-web-*.tar.gz
+          if-no-files-found: error
+
+  release-docker:
+    needs: meta
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        if: needs.meta.outputs.push_docker == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build & push OLAP Reaver server multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.server
+          platforms: linux/amd64,linux/arm64
+          push: ${{ needs.meta.outputs.push_docker == 'true' }}
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/olap-reaver-server:${{ needs.meta.outputs.version }}
+            ghcr.io/${{ github.repository_owner }}/olap-reaver-server:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Build & push OLAP Reaver dashboard web multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.dashboard
+          platforms: linux/amd64,linux/arm64
+          push: ${{ needs.meta.outputs.push_docker == 'true' }}
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/olap-reaver-dashboard:${{ needs.meta.outputs.version }}
+            ghcr.io/${{ github.repository_owner }}/olap-reaver-dashboard:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  publish-release:
+    needs:
+      - meta
+      - release-server
+      - release-dashboard-desktop
+      - release-dashboard-web
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist/all
+
+      - name: Flatten files and generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          mkdir -p dist/publish
+          find dist/all -type f -exec cp {} dist/publish/ \;
+          cd dist/publish
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+
+      - name: Upload checksummed release bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle-all
+          path: dist/publish/*
+
+      - name: Publish GitHub Release
+        if: needs.meta.outputs.publish == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.meta.outputs.version }}
+          name: OLAP Reaver ${{ needs.meta.outputs.version }}
+          generate_release_notes: true
+          files: dist/publish/*

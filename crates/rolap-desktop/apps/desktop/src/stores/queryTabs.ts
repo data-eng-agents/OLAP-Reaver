@@ -1,5 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed, watch } from 'vue'
+import { mergeWorkspaceImport, type WorkspaceBundle } from '../lib/workspaceBundle.ts'
+import { invoke, isTauriRuntime } from '../lib/tauri.ts'
 
 export interface QueryResult {
     /** Column name + ClickHouse type (for kind glyphs and cell formatting). */
@@ -64,6 +66,50 @@ export const historySignature = (h: HistoryEntry): string =>
 
 export const savedSignature = (q: SavedQuery): string =>
   `${q.id} ${q.name} ${q.updatedAt} ${q.pinned} ${q.mdx}`
+
+export interface HostWorkspacePayload {
+  tabs: Array<{
+    id: string
+    title: string
+    mdx: string
+    lastExecutedMdx: string
+    executedAt: number | null
+  }>
+  activeTabId: string | null
+  savedQueries: SavedQuery[]
+}
+
+/**
+ * Build the secret-free, result-free payload synced to `OlapAssist.yaml`
+ * via `save_workspace` (`T-WORKSPACE-PERSIST-01`). Never reads `tab.result`.
+ */
+export function buildHostWorkspacePayload(input: {
+  tabs: ReadonlyArray<QueryTab>
+  activeTabId: string | null
+  savedQueries: ReadonlyArray<SavedQuery>
+}): HostWorkspacePayload {
+  const tabs = input.tabs.slice(0, 50).map((t) => ({
+    id: t.id,
+    title: t.title,
+    mdx: t.mdx,
+    lastExecutedMdx: t.lastExecutedMdx,
+    executedAt: t.executedAt,
+  }))
+  const savedQueries = input.savedQueries.slice(0, 500).map((q) => ({
+    id: q.id,
+    name: q.name,
+    mdx: q.mdx,
+    database: q.database,
+    pinned: Boolean(q.pinned),
+    createdAt: q.createdAt,
+    updatedAt: q.updatedAt,
+  }))
+  const activeTabId =
+    input.activeTabId && tabs.some((t) => t.id === input.activeTabId)
+      ? input.activeTabId
+      : (tabs[0]?.id ?? null)
+  return { tabs, activeTabId, savedQueries }
+}
 
 function generateId(): string {
   return `tab-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
@@ -256,6 +302,45 @@ export const useQueryTabsStore = defineStore('queryTabs', () => {
     }
   }
 
+  const importWorkspaceBundle = (bundle: WorkspaceBundle) => {
+    const merged = mergeWorkspaceImport({
+      existingTabs: tabs.value,
+      existingSaved: savedQueries.value,
+      imported: bundle,
+    })
+    for (const t of merged.addedTabs) {
+      tabs.value.push({
+        id: generateId(),
+        title: t.title,
+        mdx: t.mdx,
+        lastExecutedMdx: t.lastExecutedMdx || '',
+        result: null,
+        error: null,
+        running: false,
+        cancelled: false,
+        executedAt: t.executedAt ?? null,
+      })
+    }
+    for (const sq of merged.addedSavedQueries) {
+      savedQueries.value.unshift({
+        id: `sq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: sq.name,
+        mdx: sq.mdx,
+        database: sq.database || '',
+        pinned: Boolean(sq.pinned),
+        createdAt: sq.createdAt || Date.now(),
+        updatedAt: sq.updatedAt || Date.now(),
+      })
+    }
+    if (merged.addedTabs.length > 0 && !activeTabId.value) {
+      activeTabId.value = tabs.value[0]?.id ?? null
+    }
+    return {
+      addedTabsCount: merged.addedTabs.length,
+      addedSavedCount: merged.addedSavedQueries.length,
+    }
+  }
+
   /**
    * Persisted workspace snapshot. Result grids are intentionally excluded:
    * they can be megabytes (freezes the UI on every keystroke when
@@ -283,7 +368,58 @@ export const useQueryTabsStore = defineStore('queryTabs', () => {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot()))
       } catch {}
+      if (isTauriRuntime()) {
+        const hostPayload = buildHostWorkspacePayload({
+          tabs: tabs.value,
+          activeTabId: activeTabId.value,
+          savedQueries: savedQueries.value,
+        })
+        void invoke<HostWorkspacePayload>('save_workspace', { workspace: hostPayload }).catch(() => {})
+      }
     }, 500)
+  }
+
+  // Hydrate empty local workspaces from OlapAssist.yaml once when running inside
+  // Tauri (non-blocking, preserves existing local tabs and J7 empty states).
+  if (isTauriRuntime() && tabs.value.length === 0 && savedQueries.value.length === 0) {
+    void invoke<HostWorkspacePayload>('get_workspace')
+      .then((remote) => {
+        if (!remote) return
+        if (tabs.value.length === 0 && Array.isArray(remote.tabs) && remote.tabs.length > 0) {
+          tabs.value = remote.tabs.map((t) => ({
+            id: String(t.id || generateId()),
+            title: String(t.title || 'Query'),
+            mdx: typeof t.mdx === 'string' ? t.mdx : '',
+            lastExecutedMdx: typeof t.lastExecutedMdx === 'string' ? t.lastExecutedMdx : '',
+            result: null,
+            error: null,
+            running: false,
+            cancelled: false,
+            executedAt: typeof t.executedAt === 'number' ? t.executedAt : null,
+          }))
+          if (remote.activeTabId && tabs.value.some((t) => t.id === remote.activeTabId)) {
+            activeTabId.value = remote.activeTabId
+          } else {
+            activeTabId.value = tabs.value[0]?.id ?? null
+          }
+        }
+        if (
+          savedQueries.value.length === 0 &&
+          Array.isArray(remote.savedQueries) &&
+          remote.savedQueries.length > 0
+        ) {
+          savedQueries.value = remote.savedQueries.map((q) => ({
+            id: String(q.id || `sq-${Date.now()}`),
+            name: String(q.name || 'Saved Query'),
+            mdx: typeof q.mdx === 'string' ? q.mdx : '',
+            database: typeof q.database === 'string' ? q.database : '',
+            pinned: Boolean(q.pinned),
+            createdAt: typeof q.createdAt === 'number' ? q.createdAt : Date.now(),
+            updatedAt: typeof q.updatedAt === 'number' ? q.updatedAt : Date.now(),
+          }))
+        }
+      })
+      .catch(() => {})
   }
 
   // Watch cheap signatures, NOT `tabs` with `deep: true`.
@@ -322,5 +458,6 @@ export const useQueryTabsStore = defineStore('queryTabs', () => {
     renameSaved,
     deleteSaved,
     togglePinSaved,
+    importWorkspaceBundle,
   }
 })

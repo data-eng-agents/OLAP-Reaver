@@ -8,7 +8,7 @@ still worth reading.
 
 Legend: `[ ]` not started · `[~]` in progress · `[x]` done · `[!]` blocked
 
-Last updated: 2026-12-12.
+Last updated: 2026-12-13.
 
 ---
 
@@ -39,7 +39,10 @@ See [`Implementation-Plan.md`](Implementation-Plan.md) for the consolidated mast
 | **P1.5** | **OLAP IR Analytical Depth & Studio Live Sync** (CTE DAG, multi-hop snowflake & M2M bridges, `YTD`/`ParallelPeriod`/Windows, `Filter()`/`HAVING`/`NON EMPTY` pushdown, MV routing, `POST /datasources` + `POST /catalogs` live sync, cross-engine parity tests) — *Code implemented; awaiting host Rust Gate #4* | [`ADR-0001`](docs/adr/0001-olap-ir-as-architectural-center.md) | [`OLAP-IR-SQL-DEPTH-PLAN.md`](plans/OLAP-IR-SQL-DEPTH-PLAN.md) | [`OLAP-IR-SQL-DEPTH-SPEC.md`](plans/OLAP-IR-SQL-DEPTH-SPEC.md) | `[~]` |
 | **P2** | **OLAP Reaver Visual Cube Designer & Analytical Workbench** (`VueFlow` canvas ↔ YAML, physical schema introspector, connected `Explorer` → Pivot → MDX → `FilterBuilder` → Pivot Matrix, `EXPLAIN MDX`, `.pbids`/Power Query M exports) — *Frontend verified (`npm test`, `vue-tsc`, `vite build`); awaiting host Rust & E2E gates* | [`ADR-0020`](docs/adr/0020-visual-cube-designer-bidirectional-yaml.md) · [`DESKTOP-UI-SPEC.md`](plans/DESKTOP-UI-SPEC.md) | [`STUDIO-VISUAL-DESIGNER-UX-PLAN.md`](plans/STUDIO-VISUAL-DESIGNER-UX-PLAN.md) | [`STUDIO-VISUAL-DESIGNER-UX-SPEC.md`](plans/STUDIO-VISUAL-DESIGNER-UX-SPEC.md) | `[~]` |
 | **P2** | **Iceberg Maintenance Ops Safeguard, Durable Task Engine & Audit/Log Hardening** (`durable_tasks` store in Turso/Postgres with lease + crash recovery, `/tasks/*` endpoints, Iceberg snapshot diagnostics + `/lakehouse/iceberg/*` guarded maintenance, scheduled retention sweep, `/logs/*/export` CSV/JSONL, `/lakehouse` console) — *Code implemented & frontend verified; awaiting host Rust & E2E gates* | [`ADR-0019`](docs/adr/0019-centralized-log-and-audit-manager.md) · [`ADR-0021`](docs/adr/0021-starrocks-and-iceberg-rest-maintenance.md) | [`Implementation-Plan.md`](Implementation-Plan.md) · [`CENTRALIZED-LOG-AUDIT-MANAGER-PLAN.md`](plans/CENTRALIZED-LOG-AUDIT-MANAGER-PLAN.md) | [`CENTRALIZED-LOG-AUDIT-MANAGER-SPEC.md`](plans/CENTRALIZED-LOG-AUDIT-MANAGER-SPEC.md) | `[~]` |
-| **P2** | **User Journey Routing, Cross-Page Handoff & Explorer UX Gaps** (Reactive `route.query` sync across `Xmla.vue`/`Query.vue`/`Schema.vue`, real MDX filter predicate handoff in `Filter.vue`, dynamic active catalog in `Xmla.vue` BI snippets & downloads, on-page schema picker in `Profile.vue`, decoupling `CubeExplorer` from `Query.vue` metadata hydration, context-aware `status-bar.vue` language badge, & `CubeWizardPage` + `Ctrl+K` deep-link polish) | [`DESKTOP-UI-SPEC.md`](plans/DESKTOP-UI-SPEC.md) | Inline below (§ *User Journey Audit Gaps (2026-12-12)*) | Desktop `npm test`, `vue-tsc`, `vite build`, & Playwright J3/Explorer/Query/XMLA journeys | `[ ]` |
+| **P2** | **User Journey Routing, Cross-Page Handoff & Explorer UX Gaps** (Reactive `route.query` sync across `Xmla.vue`/`Query.vue`/`Schema.vue`, real MDX filter predicate handoff in `Filter.vue`, dynamic active catalog in `Xmla.vue` BI snippets & downloads, on-page schema picker in `Profile.vue`, decoupling `CubeExplorer` from `Query.vue` metadata hydration, context-aware `status-bar.vue` language badge, & `CubeWizardPage` + `Ctrl+K` deep-link polish) — *Code & unit tests complete; Playwright journey run pending host* | [`DESKTOP-UI-SPEC.md`](plans/DESKTOP-UI-SPEC.md) · [`RELEASE-AUDIT.md`](docs/RELEASE-AUDIT.md) | Inline below (§ *User Journey Audit Gaps (2026-12-12)*) | Desktop `npm test`, `vue-tsc`, `vite build`, & Playwright J3/Explorer/Query/XMLA journeys | `[~]` |
+| **P2** | **Multi-Target Release Packaging & Readiness Audit** (5-file desktop icons across `.ico`/`.icns`/`png`, `OLAP Reaver` bundle identifiers, `.github/workflows/release.yml` across Linux x64/arm64 + Windows MSVC + macOS Intel/Apple Silicon + Tauri desktop + static web SPA, `docker/Dockerfile.{server,dashboard}`, `scripts/release-bundle.{sh,ps1}`, & `docs/RELEASE-AUDIT.md`) — *Packaging & frontend verified; Rust/Tauri tag build pending CI/host* | [`RELEASE-AUDIT.md`](docs/RELEASE-AUDIT.md) | [`.github/workflows/release.yml`](.github/workflows/release.yml) | [`docs/RELEASE-AUDIT.md`](docs/RELEASE-AUDIT.md) §4 | `[~]` |
+| **P2** | **`T-QUERY-CANCEL-01` Query Console Server-Side Cancellation** (Best-effort `list_active_queries` → `cancel_running_query` matching `FROM [Cube]`, `Esc` cancel shortcut, & `query:started`/`query:cancelled` central telemetry preserving `J7.3`) | [`ADR-0022`](docs/adr/0022-central-event-dispatcher-and-log-correlation.md) · [`DESKTOP-UI-SPEC.md`](plans/DESKTOP-UI-SPEC.md) | [`T-QUERY-CANCEL-01`](plans/tasks/T-QUERY-CANCEL-01-server-query-cancel.md) | [`T-QUERY-CANCEL-01`](plans/tasks/T-QUERY-CANCEL-01-server-query-cancel.md) § Stage 4 | `[~]` |
+| **P2** | **`T-XMLA-CONFIG-01` XMLA Tabular Endpoint Configuration Panel & Analytical DB Audit** (Interactive tabular semantic model endpoint config in `Xmla.vue`, `TMSCHEMA_MODELS`/`DISCOVER_CSDL_METADATA` live probe, credential-free MSOLAP string & `.odc`/`.pbids`/`.pq` handoffs, plus codebase readiness audit across analytical databases in [`ANALYTICAL-DATABASES-AUDIT.md`](docs/ANALYTICAL-DATABASES-AUDIT.md)) | [`ADR-0018`](docs/adr/0018-power-bi-tabular-and-flight-sql.md) · [`ADR-0014`](docs/adr/0014-os-keychain-for-server-credentials.md) · [`DESKTOP-UI-SPEC.md`](plans/DESKTOP-UI-SPEC.md) | [`T-XMLA-CONFIG-01`](plans/tasks/T-XMLA-CONFIG-01-tabular-endpoint-panel.md) | [`T-XMLA-CONFIG-01`](plans/tasks/T-XMLA-CONFIG-01-tabular-endpoint-panel.md) § Stage 4 | `[~]` |
 | **P3** | **Power BI Dual-Track & Enterprise Auth** (Track 1: Arrow Flight SQL DirectQuery `rolap-flight` + `.mez`/`.pbids`; Track 2: XMLA Level 3 `TMSCHEMA_*`/`ms-binxml` + `rolap-dax`; OIDC/JWT dynamic `$user.*` RLS & `EffectiveUserName`; `ROLAP_OTEL_ENDPOINT` span exporter & Power Query M auth UX) — *Code implemented; awaiting host Rust Gate #4* | [`ADR-0018`](docs/adr/0018-power-bi-tabular-and-flight-sql.md) | [`POWERBI-TABULAR-DAX-PLAN.md`](plans/POWERBI-TABULAR-DAX-PLAN.md) | [`POWERBI-TABULAR-DAX-SPEC.md`](plans/POWERBI-TABULAR-DAX-SPEC.md) | `[~]` |
 
 ### P0 Execution Breakdown (Code Written — Pending Host `cargo` Verification; Frontend Green)
@@ -217,42 +220,23 @@ Container verification (`node` + `npm`) confirms the desktop TypeScript suite (*
 
 End-to-end audit across 10 core `OLAP Reaver` user journeys (Onboarding, Connection Wizard, Cube Designer/Wizard, Schema Studio, Explorer & Filter-to-MDX, Data Profiling, Query Console & Browser Pivot, XMLA/BI Endpoints, License/Plan Activation, and Observability/Logs) identified the following routing, handoff, and UI/UX gaps:
 
-- [ ] **`UJ-GAP-1` Reactive `route.query` sync across multi-view pages (`Xmla.vue`, `Query.vue`, `Schema.vue`)**
-  - **Where & evidence:**
-    - `crates/rolap-desktop/apps/desktop/src/pages/Xmla.vue:25-33` (`initialTab()` reads `route.query.tab` once at setup with no `watch(() => route.query.tab, ...)` and no `router.replace` sync when tabs change).
-    - `crates/rolap-desktop/apps/desktop/src/pages/Query.vue:770-803, 834` (`hydratePivotFromRoute()` runs only inside `onMounted`; in-app navigation between `/query` and `/query?mode=pivot&cube=...` leaves `consoleMode` stuck).
-    - `crates/rolap-desktop/apps/desktop/src/pages/Schema.vue:511-513` (`route.query.wizard === '1'` checked only in `onMounted`).
-  - **Impact:** Clicking deep links or command-palette shortcuts to `/xmla?tab=explorer`, `/query?mode=pivot`, or `/schema?wizard=1` while already on that route fails to update the view, and browser Back/Forward across query tabs desyncs URL state.
-  - **Planned fix:** Watch `route.query` in all three pages, bidirectionally sync active sub-tabs/modes with `router.replace({ query: ... })`, and ensure deep-links apply cleanly regardless of prior route.
+- [x] **`UJ-GAP-1` Reactive `route.query` sync across multi-view pages (`Xmla.vue`, `Query.vue`, `Schema.vue`)**
+  - **Fix applied (2026-12-12):** Added `setActiveTab()` + `watch(() => route.query.tab, ...)` in `Xmla.vue`, `setConsoleMode()` + `watch(() => [route.query.mode, route.query.cube, route.query.report, route.query.pivot], ...)` in `Query.vue`, and `watch(() => route.query.wizard, ...)` in `Schema.vue` so deep links and back/forward navigation update active views cleanly.
 
-- [ ] **`UJ-GAP-2` Ad-hoc Filter-to-Query handoff emits comments instead of MDX predicates (`Filter.vue`)**
-  - **Where & evidence:** `crates/rolap-desktop/apps/desktop/src/pages/Filter.vue:103-117` (`openFilteredQueryInConsole()` builds `-- Filter: <col> <op> <val>` SQL comments above an unfiltered `SELECT ... FROM [Cube]` template).
-  - **Impact:** Clicking **Open Filtered MDX in Console** runs an unfiltered query; users expect matching MDX `WHERE (...)` member slicers or `Filter(..., ...)` set expressions.
-  - **Planned fix:** Translate active schema/filter rules into valid MDX slicer tuples or `Filter()` expressions (with explicit fallback notice only when an operator has no MDX equivalent) and cover generation with pure `node:test` specs in `src/lib/filter.test.ts`.
+- [x] **`UJ-GAP-2` Ad-hoc Filter-to-Query handoff emits comments instead of MDX predicates (`Filter.vue`)**
+  - **Fix applied (2026-12-12):** Added `filtersToMdxQuery` and `toMdxHierarchyRef` in `src/lib/filter.ts` + `src/lib/filter.test.ts` translating slicers (`eq`/`in`) into `WHERE (...)` tuples and predicate operators (`ne`/`contains`/`startsWith`/`endsWith`/`gt`/`lt`/`gte`/`lte`/`between`/`isNull`/`isNotNull`) into `Filter({...}, ...)`, wired into `Filter.vue::openFilteredQueryInConsole()`.
 
-- [ ] **`UJ-GAP-3` Hardcoded `"FoodMart"` catalog in XMLA BI snippets & connector downloads (`Xmla.vue`)**
-  - **Where & evidence:** `crates/rolap-desktop/apps/desktop/src/pages/Xmla.vue:77, 178-215` (`pgWireUri` appends `/FoodMart`; `downloadXmlaOdc()`, `downloadXmlaPbids()`, and `downloadXmlaPq()` pass `catalog: 'FoodMart'`).
-  - **Impact:** Users working with custom workspaces or `sales_cube.yaml` receive BI connection files (`.odc`, `.pbids`, Power Query M, PG-Wire URI) pointing at the wrong catalog name.
-  - **Planned fix:** Resolve active catalog/database name dynamically from the active workspace connection/schema store (falling back to discovered `MDSCHEMA_CATALOGS` or first parsed schema cube/catalog) and add unit coverage.
+- [x] **`UJ-GAP-3` Hardcoded `"FoodMart"` catalog in XMLA BI snippets & connector downloads (`Xmla.vue`)**
+  - **Fix applied (2026-12-12):** Added `resolveBiCatalogName()` in `src/lib/pivotMatrix.ts` + `pivotMatrix.test.ts` and wired active catalog resolution across `Xmla.vue` (`pgWireUri`, `.odc`, `.pbids`, Power Query M, and UI caption).
 
-- [ ] **`UJ-GAP-4` Missing on-page schema selector in Profile page (`Profile.vue`)**
-  - **Where & evidence:** `crates/rolap-desktop/apps/desktop/src/pages/Profile.vue:61-79` reads `schemaStore.activePath` on mount without exposing a workspace schema selector (unlike `Schema.vue` and `Xmla.vue`).
-  - **Impact:** Multi-schema users must switch context via breadcrumbs or navigate back to Schema/Explorer just to profile a different YAML schema.
-  - **Planned fix:** Reuse the schema file selector control in `Profile.vue` and reload profile stats reactively when `schemaStore.activePath` changes.
+- [x] **`UJ-GAP-4` Missing on-page schema selector in Profile page (`Profile.vue`)**
+  - **Fix applied (2026-12-12):** Added on-page `SchemaPicker` in `Profile.vue` header with reactive `selectSchemaFile` + `onMounted(() => void loadProfile())`.
 
-- [ ] **`UJ-GAP-5` Couple-free cube metadata hydration in `Query.vue` & context-aware footer language indicator (`status-bar.vue`)**
-  - **Where & evidence:**
-    - `crates/rolap-desktop/apps/desktop/src/pages/Query.vue:905-911` (`semanticCubes` is populated solely via `@cubes-loaded` from `<CubeExplorer v-if="showExplorer" />`).
-    - `crates/rolap-desktop/apps/desktop/src/components/status-bar.vue:97` renders a static `MDX` label globally on non-query routes (`/logs`, `/plans`, `/lakehouse`, `/settings`).
-  - **Impact:** Collapsing/hiding the Cube Explorer unmounts semantic cube loading needed by `PivotMatrix` and Monaco semantic completion; unrelated pages still show `MDX` in the status footer.
-  - **Planned fix:** Hydrate `semanticCubes` in `Query.vue` from the schema/explorer store independently of `showExplorer`, and scope or adapt the `status-bar.vue` mode indicator based on active route (`Pivot` vs `MDX` vs omitting query-only indicator on admin routes, keeping `data-testid="server-status"` intact).
+- [x] **`UJ-GAP-5` Couple-free cube metadata hydration in `Query.vue` & context-aware footer language indicator (`status-bar.vue`)**
+  - **Fix applied (2026-12-12):** Decoupled `loadSemanticCubes()` in `Query.vue` from `<CubeExplorer v-if="showExplorer" />` so hiding Explorer never starves `PivotMatrix` / `activeCubeStarters` / `analyzeMdxOffline`; scoped `status-bar.vue` language indicator to query/schema/XMLA routes (`MDX`, `PIVOT`, `XMLA`, `FLIGHT SQL`, `YAML`) while preserving `data-testid="server-status"`.
 
-- [ ] **`UJ-GAP-6` Bi-tool deep-link & Command Palette discovery polish (`CubeWizardPage.vue`, `command-menu-panel.vue`)**
-  - **Where & evidence:**
-    - `crates/rolap-desktop/apps/desktop/src/pages/CubeWizardPage.vue:122` (**Connect Excel / MCP** links to `/xmla` instead of `/xmla?tab=connections`).
-    - `crates/rolap-desktop/apps/desktop/src/components/command-menu-panel.vue:21-36` omits `Plans & Licensing` (`/plans`) and direct sub-mode shortcuts (`XMLA Explorer` `/xmla?tab=explorer`, `Pivot Builder` `/query?mode=pivot`).
-  - **Impact:** Post-wizard handoff lands on `Discover` rather than connection endpoints, and keyboard-first users cannot jump straight to Pivot Builder, XMLA Explorer, or Plans via `Ctrl+K`.
-  - **Planned fix:** Target `/xmla?tab=connections` from `CubeWizardPage.vue` and add `/plans`, `/xmla?tab=explorer`, and `/query?mode=pivot` actions to `command-menu-panel.vue`.
+- [x] **`UJ-GAP-6` Bi-tool deep-link & Command Palette discovery polish (`CubeWizardPage.vue`, `command-menu-panel.vue`)**
+  - **Fix applied (2026-12-12):** Targeted `/xmla?tab=connections` from `CubeWizardPage.vue` **Connect Excel / MCP** action and added `Pivot Builder` (`/query?mode=pivot`), `XMLA Explorer` (`/xmla?tab=explorer`), and `Plans & Licensing` (`/plans`) to `command-menu-panel.vue`.
 
 ---
 
@@ -844,15 +828,19 @@ to the oracle. `rolap-xmla --lib` 119 pass, clippy clean.
 
 ---
 
-## Deferred (tracked, not scheduled)
+## Remaining & Deferred Backlog (Full Tracked Inventory)
 
-Carried from `AGENTS.md` § Future work; each needs a PLAN/SPEC pair before it
-starts, and an ADR if it changes a crate boundary or storage decision.
+Every remaining engineering, release, and analytical-database track has an authored spec under [`plans/tasks/`](plans/tasks/README.md) before implementation starts (`AGENTS.md` § *Mandatory 6-Stage Feature Delivery Flow*):
 
-- `[ ]` True server-side query cancellation (`cancel_query` → ClickHouse query id).
-- `[ ]` Workspace persistence in `OlapAssist.yaml` (`get_workspace`/`save_workspace`).
-- `[ ]` Server-side pagination or a virtualized grid beyond the 500-row render cap.
-- `[ ]` `DBSCHEMA_COLUMNS` reconciliation with the eMondrian oracle (13 vs 28 columns).
+- `[~]` **`T-QUERY-CANCEL-01` True server-side query cancellation from Query Console:** Spec [`plans/tasks/T-QUERY-CANCEL-01-server-query-cancel.md`](plans/tasks/T-QUERY-CANCEL-01-server-query-cancel.md) — frontend `list_active_queries` → `cancel_running_query` + `Esc` shortcut implemented & unit-tested; host Playwright + optional `x-rolap-request-id` correlation header pending.
+- `[~]` **`T-XMLA-CONFIG-01` XMLA Tabular Endpoint Configuration Panel & Analytical DB Audit:** Spec [`plans/tasks/T-XMLA-CONFIG-01-tabular-endpoint-panel.md`](plans/tasks/T-XMLA-CONFIG-01-tabular-endpoint-panel.md) — frontend interactive config panel, `TMSCHEMA_*`/`DISCOVER_CSDL_METADATA` probe, MSOLAP builder, and [`docs/ANALYTICAL-DATABASES-AUDIT.md`](docs/ANALYTICAL-DATABASES-AUDIT.md) complete (`254/254` desktop tests); host Playwright pending.
+- `[~]` **`T-GRID-VIRTUAL-01` Results grid virtualized expansion beyond default 500-row cap:** Spec [`plans/tasks/T-GRID-VIRTUAL-01-results-grid-virtualization.md`](plans/tasks/T-GRID-VIRTUAL-01-results-grid-virtualization.md) — keeping default 500-row cap (`J7.4`) while adding opt-in `"Show all N rows (virtualized)"` expansion in `Query.vue` (implementing desktop Track now; host Playwright pending).
+- `[~]` **`T-WORKSPACE-PERSIST-01` Workspace persistence (`OlapAssist.yaml` + Portable Bundle Export/Import):** Spec [`plans/tasks/T-WORKSPACE-PERSIST-01-workspace-sync.md`](plans/tasks/T-WORKSPACE-PERSIST-01-workspace-sync.md) — Track A (`.olap-workspace.json` export/import in `Query.vue`) and Track B (`AssistConfig::workspace`, `get_workspace`/`save_workspace` Tauri commands + `stores/queryTabs.ts` sync) implemented; awaiting host `scripts/cargo.ps1 test -p rolap-desktop` & Playwright.
+- `[~]` **`T-DBSCHEMA-COLS-01` `DBSCHEMA_COLUMNS` reconciliation with the eMondrian oracle (13 vs 28 columns):** Spec [`plans/tasks/T-DBSCHEMA-COLS-01-oracle-columns-reconcile.md`](plans/tasks/T-DBSCHEMA-COLS-01-oracle-columns-reconcile.md) — reconciled `crates/rolap-xmla/src/discover.rs` (`COLUMN_HAS_DEFAULT`, exact 13-column oracle XSD + `ORACLE_DBSCHEMA_COLUMNS` test); awaiting host `scripts/cargo.ps1 test -p rolap-xmla` & `rowset-diff.ps1`.
+- `[~]` **`T-CLI-SCOPE-01` Resolve unimplemented `rolap-cli` subcommands:** Spec [`plans/tasks/T-CLI-SCOPE-01-cli-subcommands.md`](plans/tasks/T-CLI-SCOPE-01-cli-subcommands.md) — implemented `init`, `start`, `stop`, `status`, `migrate`, `datasource add|list|test`, and `license activate|request|import|status` in `crates/rolap-cli/src/main.rs` plus `docs/CLI.md`, `docs/RELEASE-AUDIT.md`, and `CHANGELOG.md` (`v0.1.0`); awaiting host `scripts/cargo.ps1 test -p rolap-cli`.
+- `[~]` **`T-ADB-MULTI-ENGINE-01` Universal analytical database connectors & dialect expansion:** Spec [`plans/tasks/T-ADB-MULTI-ENGINE-01-universal-connectors.md`](plans/tasks/T-ADB-MULTI-ENGINE-01-universal-connectors.md) — implemented `AdbcExternalConnector` + `FlightSqlClientConnector` (`crates/rolap-connector`), `Postgres`/`Snowflake`/`BigQuery`/`Databricks`/`Trino` SQL dialects (`crates/rolap-sql`), `DatasourceKind` + server `pipeline.rs` + `rolap-license` + `rolap-cli` + desktop `config.rs`/`connectionPresets.ts`/`wizardFlows.ts`/`ConnectionWizard.vue` (`T-ADB-01`..`T-ADB-03`); awaiting host `scripts/cargo.ps1 test` & `T-ADB-04` harness run.
+- `[~]` **`T-MDX-LINT-01` Advanced MDX syntax validation & error underlining:** Spec [`plans/tasks/T-MDX-LINT-01-advanced-mdx-diagnostics.md`](plans/tasks/T-MDX-LINT-01-advanced-mdx-diagnostics.md) — deep clause ordering, function arity checking, operator/delimiter validation, nearest-match Quick Fixes, and visible Monaco wavy underlining + diagnostic navigation in Query Console.
+- `[~]` **Pre-Tag Host Gates (`T-MAN-01..25` & Release Signing):** Execute full Windows host Rust gate (`fmt`, `clippy`, `cargo test --workspace`, `--features postgres`), Playwright E2E suite (`playwright.no-webserver.config.ts`, live WSL HTTPS `test-e2e-wsl.ps1`), manual MSI/NSIS click-through, tightened Tauri WebView CSP evaluation, and CI signing secrets per [`docs/RELEASE-AUDIT.md`](docs/RELEASE-AUDIT.md) §4.
 
 ---
 

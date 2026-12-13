@@ -824,6 +824,16 @@ get_server_settings: {
       reason: null,
     },
   },
+  get_workspace: {
+    tabs: [],
+    activeTabId: null,
+    savedQueries: [],
+  },
+  save_workspace: {
+    tabs: [],
+    activeTabId: null,
+    savedQueries: [],
+  },
   activate_license_key: {
     license: {
       edition: 'pro',

@@ -2680,6 +2680,153 @@ pub async fn preview_source_table(
     control_get(&state, &path).await
 }
 
+/// Non-secret Query Console tab DTO exchanged with the frontend (`T-WORKSPACE-PERSIST-01`).
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceTabDto {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub mdx: String,
+    #[serde(default)]
+    pub last_executed_mdx: String,
+    #[serde(default)]
+    pub executed_at: Option<i64>,
+}
+
+/// Saved query DTO exchanged with the frontend (`T-WORKSPACE-PERSIST-01`).
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedQueryDto {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub mdx: String,
+    #[serde(default)]
+    pub database: String,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+/// Query Console workspace payload synced into `OlapAssist.yaml` (`T-WORKSPACE-PERSIST-01`).
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceDto {
+    #[serde(default)]
+    pub tabs: Vec<WorkspaceTabDto>,
+    #[serde(default)]
+    pub active_tab_id: Option<String>,
+    #[serde(default)]
+    pub saved_queries: Vec<SavedQueryDto>,
+}
+
+impl From<&crate::config::WorkspaceSettings> for WorkspaceDto {
+    fn from(ws: &crate::config::WorkspaceSettings) -> Self {
+        Self {
+            tabs: ws
+                .tabs
+                .iter()
+                .map(|t| WorkspaceTabDto {
+                    id: t.id.clone(),
+                    title: t.title.clone(),
+                    mdx: t.mdx.clone(),
+                    last_executed_mdx: t.last_executed_mdx.clone(),
+                    executed_at: t.executed_at,
+                })
+                .collect(),
+            active_tab_id: ws.active_tab_id.clone(),
+            saved_queries: ws
+                .saved_queries
+                .iter()
+                .map(|q| SavedQueryDto {
+                    id: q.id.clone(),
+                    name: q.name.clone(),
+                    mdx: q.mdx.clone(),
+                    database: q.database.clone(),
+                    pinned: q.pinned,
+                    created_at: q.created_at,
+                    updated_at: q.updated_at,
+                })
+                .collect(),
+        }
+    }
+}
+
+impl From<WorkspaceDto> for crate::config::WorkspaceSettings {
+    fn from(dto: WorkspaceDto) -> Self {
+        let mut settings = Self {
+            tabs: dto
+                .tabs
+                .into_iter()
+                .map(|t| crate::config::WorkspaceTabEntry {
+                    id: t.id,
+                    title: t.title,
+                    mdx: t.mdx,
+                    last_executed_mdx: t.last_executed_mdx,
+                    executed_at: t.executed_at,
+                })
+                .collect(),
+            active_tab_id: dto.active_tab_id,
+            saved_queries: dto
+                .saved_queries
+                .into_iter()
+                .map(|q| crate::config::SavedQueryEntry {
+                    id: q.id,
+                    name: q.name,
+                    mdx: q.mdx,
+                    database: q.database,
+                    pinned: q.pinned,
+                    created_at: q.created_at,
+                    updated_at: q.updated_at,
+                })
+                .collect(),
+        };
+        settings.sanitize();
+        settings
+    }
+}
+
+/// Read persisted query tabs and saved queries from `OlapAssist.yaml`.
+#[tauri::command]
+pub fn get_workspace(state: State<'_, AppState>) -> Result<WorkspaceDto, String> {
+    let config = state
+        .assist_config
+        .lock()
+        .map_err(|e| cmd_err("config.lock", format!("lock failed: {e}")))?;
+    Ok(WorkspaceDto::from(&config.workspace))
+}
+
+/// Persist non-secret query tabs and saved queries into `OlapAssist.yaml`.
+#[tauri::command]
+pub fn save_workspace(
+    state: State<'_, AppState>,
+    workspace: WorkspaceDto,
+) -> Result<WorkspaceDto, String> {
+    let mut config = state
+        .assist_config
+        .lock()
+        .map_err(|e| cmd_err("config.lock", format!("lock failed: {e}")))?;
+    let next_ws = crate::config::WorkspaceSettings::from(workspace);
+    let snapshot = config.workspace.clone();
+    config.workspace = next_ws;
+    if let Err(err) = config.save() {
+        config.workspace = snapshot;
+        return Err(cmd_err("save_workspace", err));
+    }
+    tracing::info!(
+        target: "command",
+        command = "save_workspace",
+        tabs = config.workspace.tabs.len(),
+        saved_queries = config.workspace.saved_queries.len(),
+        "workspace synced to OlapAssist.yaml"
+    );
+    Ok(WorkspaceDto::from(&config.workspace))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2732,6 +2879,7 @@ mod tests {
             logging: crate::config::LoggingSettings::default(),
             databases: entries.iter().map(|(n, t)| db(n, t)).collect(),
             active: None,
+            workspace: crate::config::WorkspaceSettings::default(),
         }
     }
 
@@ -2781,12 +2929,12 @@ mod tests {
         let mut cfg = config_with(&[("foodmart", "clickhouse")]);
         let before = cfg.clone();
         let err = edit_databases(&mut cfg, |c| {
-            c.databases.push(db("analytics", "postgres"));
+            c.databases.push(db("analytics", "legacy_oracle"));
             Ok(())
         })
         .expect_err("an unsupported type must be refused");
         assert!(
-            err.contains("unsupported type") && err.contains("postgres"),
+            err.contains("unsupported type") && err.contains("legacy_oracle"),
             "the error must name the offending type, got: {err}"
         );
         assert_eq!(cfg, before, "the unsupported entry must be rolled back");
@@ -3036,5 +3184,40 @@ mod tests {
             vec!["logs.app", "logs.queries"],
             "non-string entries are dropped, the rest still gate the UI"
         );
+    }
+
+    #[test]
+    fn workspace_payload_dto_round_trip_and_drops_results() {
+        let raw = serde_json::json!({
+            "tabs": [{
+                "id": "tab-1",
+                "title": "Sales",
+                "mdx": "SELECT {} ON COLUMNS FROM [Sales]",
+                "lastExecutedMdx": "SELECT {} ON COLUMNS FROM [Sales]",
+                "executedAt": 12345,
+                "result": { "rows": [[1, 2, 3]] },
+                "running": true
+            }],
+            "activeTabId": "tab-1",
+            "savedQueries": [{
+                "id": "sq-1",
+                "name": "Pinned Sales",
+                "mdx": "SELECT {[Measures].[Unit Sales]} ON COLUMNS FROM [Sales]",
+                "database": "foodmart",
+                "pinned": true,
+                "createdAt": 10,
+                "updatedAt": 20
+            }]
+        });
+        let dto: WorkspaceDto = serde_json::from_value(raw).unwrap();
+        let settings = crate::config::WorkspaceSettings::from(dto);
+        let back = WorkspaceDto::from(&settings);
+        let serialized = serde_json::to_string(&back).unwrap();
+        assert!(!serialized.contains("result"), "{serialized}");
+        assert!(!serialized.contains("running"), "{serialized}");
+        assert_eq!(back.tabs.len(), 1);
+        assert_eq!(back.tabs[0].last_executed_mdx, "SELECT {} ON COLUMNS FROM [Sales]");
+        assert_eq!(back.saved_queries.len(), 1);
+        assert!(back.saved_queries[0].pinned);
     }
 }

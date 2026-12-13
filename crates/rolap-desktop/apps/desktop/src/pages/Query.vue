@@ -1,22 +1,32 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
-import { useRoute, RouterLink } from 'vue-router'
-import { Play, Square, Plus, X, Copy, Download, Trash2, CheckCircle2, XCircle, Loader2, Save, Pin, ChevronUp, ChevronDown, Hash, Type, Calendar, ToggleLeft, List, Binary, CircleHelp, PanelLeft, Table2, Code2, Sparkles, Wand2, AlertTriangle, Braces, Files, Search, SlidersHorizontal, Layers } from '@lucide/vue'
+import { useRoute, useRouter, RouterLink } from 'vue-router'
+import { Play, Square, Plus, X, Copy, Download, Upload, Trash2, CheckCircle2, XCircle, Loader2, Save, Pin, ChevronUp, ChevronDown, Hash, Type, Calendar, ToggleLeft, List, Binary, CircleHelp, PanelLeft, Table2, Code2, Sparkles, Wand2, AlertTriangle, Braces, Files, Search, SlidersHorizontal, Layers } from '@lucide/vue'
 import { createColumnHelper, getCoreRowModel, useVueTable } from '@tanstack/vue-table'
 import { useVirtualizer } from '@tanstack/vue-virtual'
 import { useQueryTabsStore, type QueryTab } from '@/stores/queryTabs'
+import { useSchemaStore } from '@/stores/schema'
 import { useToast } from '@/composables/useToast'
-import { invoke } from '@/lib/tauri'
+import { invoke, isTauriRuntime } from '@/lib/tauri'
 import { emitWorkspaceEvent } from '@/lib/events'
 import { kindOf } from '@/lib/columnKinds'
 import { buildCsv } from '@/lib/csv'
 import { formatSql } from '@/lib/sqlFormat'
 import { formatCell } from '@/lib/formatCell'
 import { computeColumnWidths } from '@/lib/computeColumnWidths'
-import { MDX_SNIPPETS, type CubeMeta, type MdxDiagnostic, type MdxSnippetTemplate } from '@/lib/mdxLanguage'
+import {
+  MDX_SNIPPETS,
+  type CubeMeta,
+  type MdxDiagnostic,
+  type MdxQuickFix,
+  type MdxSnippetTemplate,
+} from '@/lib/mdxLanguage'
 import { decodePivotShareState, type PivotZoneConfig } from '@/lib/pivotMatrix'
 import { analyzeMdxOffline, type ExplainResult } from '@/lib/explainMdx'
 import { opRequiresValue, type Filter } from '@/lib/filter'
+import { extractMdxCubeName, pickActiveRequestForMdx, type ActiveServerQueryCandidate } from '@/lib/queryCancel'
+import { computeResultsWindow, DEFAULT_RESULT_RENDER_LIMIT } from '@/lib/resultsWindow'
+import { buildWorkspaceBundle, parseWorkspaceBundle } from '@/lib/workspaceBundle'
 import { buildStarterQueriesForCube } from '@/lib/wizardFlows'
 import Editor from '@/components/QueryEditor.vue'
 import CubeExplorer from '@/components/CubeExplorer.vue'
@@ -29,7 +39,9 @@ import Dialog from '@/components/ui/dialog.vue'
 import { useBreadcrumbs } from '@/composables/useBreadcrumbs'
 
 const route = useRoute()
+const router = useRouter()
 const store = useQueryTabsStore()
+const schemaStore = useSchemaStore()
 const toast = useToast()
 
 const editorRef = ref<InstanceType<typeof Editor> | null>(null)
@@ -59,6 +71,8 @@ const appliedFilters = ref<Filter[]>([])
 const showExplain = ref(false)
 const explainLoading = ref(false)
 const explainData = ref<ExplainResult | null>(null)
+const showAllRows = ref(false)
+const workspaceFileInput = ref<HTMLInputElement | null>(null)
 
 const mdxErrorCount = computed(
   () => mdxDiagnostics.value.filter((d) => d.severity === 'error').length,
@@ -163,13 +177,8 @@ watch(
   syncBreadcrumbs,
 )
 
-/** Max rows rendered in the grid (full data stays in memory for CSV export). */
-const RESULT_RENDER_LIMIT = 500
-
-const truncatedRowCount = computed(() => {
-  const total = activeTab.value?.result?.rows.length || 0
-  return Math.max(0, total - RESULT_RENDER_LIMIT)
-})
+/** Max rows rendered in the grid by default (full data stays in memory for CSV export or opt-in virtual expand). */
+const RESULT_RENDER_LIMIT = DEFAULT_RESULT_RENDER_LIMIT
 
 // ── TanStack Table v8 + vue-virtual results grid ─────────────────────────
 
@@ -270,6 +279,31 @@ const filteredResultRows = computed(() => {
   )
 })
 
+const resultsWindow = computed(() =>
+  computeResultsWindow(filteredResultRows.value, {
+    showAllRows: showAllRows.value,
+    limit: RESULT_RENDER_LIMIT,
+  }),
+)
+
+const truncatedRowCount = computed(() => resultsWindow.value.hiddenRowCount)
+
+const toggleShowAllRows = () => {
+  showAllRows.value = !showAllRows.value
+  emitWorkspaceEvent(
+    'workspace:state-changed',
+    {
+      scope: 'query-results-grid',
+      key: 'render-cap-toggled',
+      next: {
+        showAllRows: showAllRows.value,
+        totalRows: resultsWindow.value.totalRows,
+      },
+    },
+    { source: 'query' },
+  )
+}
+
 const table = useVueTable({
   // Getters, not snapshots: `useVueTable` re-reads these when the store
   // changes, so a new result set actually reaches the row model.
@@ -277,7 +311,7 @@ const table = useVueTable({
     return gridColumns.value
   },
   get data() {
-    return filteredResultRows.value
+    return resultsWindow.value.visibleRows
   },
   getRowId: (_: any, index: number) => index.toString(),
   getCoreRowModel: getCoreRowModel(),
@@ -444,8 +478,14 @@ const executeQuery = async (overrideMdx?: string) => {
   if (tab.running) return
 
   resultFilter.value = ''
+  showAllRows.value = false
   store.setTabRunning(tab.id, true)
   store.setTabResult(tab.id, null, null)
+  emitWorkspaceEvent(
+    'query:started',
+    { tabId: tab.id, cube: extractMdxCubeName(statement) ?? undefined },
+    { source: 'query' },
+  )
 
   try {
     // Backend shape: { columns: [{name, type}], rows, row_count, elapsed_ms }
@@ -548,12 +588,38 @@ const copyActiveMdx = async () => {
   }
 }
 
+const cancelServerSideIfActive = async (tabId: string, mdx: string) => {
+  let requestId: string | null = null
+  let serverCancelled = false
+  if (isTauriRuntime()) {
+    try {
+      const res = await invoke<{ active?: ActiveServerQueryCandidate[] | null }>('list_active_queries')
+      requestId = pickActiveRequestForMdx(res?.active, mdx)
+      if (requestId) {
+        const cancelRes = await invoke<{ cancelled?: boolean }>('cancel_running_query', { requestId })
+        serverCancelled = cancelRes?.cancelled !== false
+      }
+    } catch {
+      // Non-fatal: server query may already have completed or endpoint is offline.
+    }
+  }
+  emitWorkspaceEvent(
+    'query:cancelled',
+    { tabId, requestId, serverCancelled, reason: 'user' },
+    { source: 'query' },
+  )
+  if (serverCancelled && requestId) {
+    toast.info(`Server query ${requestId.slice(0, 8)} cancelled`)
+  }
+}
+
 const cancelQuery = () => {
   const tab = activeTab.value
   if (tab?.running) {
+    const mdx = tab.mdx
     store.cancelExecution(tab.id)
-    emitWorkspaceEvent('query:cancelled', { tabId: tab.id }, { source: 'query' })
     toast.info('Query cancelled — late results will be discarded')
+    void cancelServerSideIfActive(tab.id, mdx)
   }
 }
 
@@ -614,6 +680,7 @@ watch(
     showFilterBuilder.value = false
     appliedFilters.value = []
     resultFilter.value = ''
+    showAllRows.value = false
   },
 )
 
@@ -678,6 +745,66 @@ const downloadCsv = () => {
 const clearHistory = () => {
   store.clearHistory()
   toast.success('History cleared')
+}
+
+const exportWorkspaceJson = () => {
+  const bundle = buildWorkspaceBundle({
+    tabs: store.tabs,
+    activeTabId: store.activeTabId,
+    savedQueries: store.savedQueries,
+  })
+  const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `olap-reaver-workspace-${new Date().toISOString().slice(0, 10)}.olap-workspace.json`
+  a.click()
+  URL.revokeObjectURL(url)
+  emitWorkspaceEvent(
+    'workspace:state-changed',
+    {
+      scope: 'query-workspace',
+      key: 'exported',
+      next: { tabs: bundle.tabs.length, savedQueries: bundle.savedQueries.length },
+    },
+    { source: 'query' },
+  )
+  toast.success(`Exported ${bundle.tabs.length} tabs and ${bundle.savedQueries.length} saved queries`)
+}
+
+const triggerWorkspaceImport = () => {
+  workspaceFileInput.value?.click()
+}
+
+const onWorkspaceFileSelected = async (event: Event) => {
+  const input = event.target as HTMLInputElement | null
+  const file = input?.files?.[0]
+  if (!file) return
+  try {
+    const raw = await file.text()
+    const parsed = parseWorkspaceBundle(raw)
+    const { addedTabsCount, addedSavedCount } = store.importWorkspaceBundle(parsed)
+    emitWorkspaceEvent(
+      'workspace:state-changed',
+      {
+        scope: 'query-workspace',
+        key: 'imported',
+        next: { addedTabsCount, addedSavedCount },
+      },
+      { source: 'query' },
+    )
+    toast.success(`Imported ${addedTabsCount} new tab(s) and ${addedSavedCount} saved query(s)`)
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    emitWorkspaceEvent(
+      'app:error',
+      { context: 'query:import-workspace', message },
+      { source: 'query' },
+    )
+    toast.error(message)
+  } finally {
+    if (input) input.value = ''
+  }
 }
 
 const openSaveDialog = () => {
@@ -750,20 +877,68 @@ const insertFromExplorer = (payload: {
   }
 }
 
+const loadSemanticCubes = async () => {
+  if (!isTauriRuntime()) return
+  try {
+    const listed = await invoke<{ files: Array<{ path: string; name: string; kind: string }> }>(
+      'list_schema_files',
+    )
+    const yamlPaths = listed.files
+      .filter((f) => f.kind === 'yaml' || f.path.endsWith('.yaml') || f.path.endsWith('.yml'))
+      .map((f) => f.path)
+    const preferred = schemaStore.activePath
+    const orderedPaths = preferred
+      ? [preferred, ...yamlPaths.filter((p) => p !== preferred)]
+      : yamlPaths
+    if (orderedPaths.length === 0) {
+      semanticCubes.value = []
+      return
+    }
+    const settled = await Promise.allSettled(
+      orderedPaths.map((path) => invoke<{ cubes: CubeMeta[] }>('get_cube_graph', { path })),
+    )
+    const collected: CubeMeta[] = []
+    const seen = new Set<string>()
+    let anySucceeded = false
+    for (const result of settled) {
+      if (result.status !== 'fulfilled') continue
+      anySucceeded = true
+      for (const cube of result.value.cubes ?? []) {
+        const key = `${cube.name}::${cube.source_file ?? ''}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        collected.push(cube)
+      }
+    }
+    if (anySucceeded) {
+      semanticCubes.value = collected
+    }
+  } catch {
+    // Non-fatal: CubeExplorer surfaces detailed schema errors when open.
+  }
+}
+
+const setConsoleMode = (mode: 'console' | 'pivot') => {
+  consoleMode.value = mode
+  if (route.query.mode !== mode) {
+    void router.replace({ query: { ...route.query, mode } })
+  }
+}
+
 const openCubeQuery = (payload: { cubeName: string; mdx: string }) => {
   const tab = store.createTab(payload.mdx, payload.cubeName)
-  consoleMode.value = 'console'
+  setConsoleMode('console')
   toast.success(`Opened "${tab.title}" in a new tab`)
 }
 
 const openCubePivot = (payload: { cubeName: string }) => {
   initialPivotCube.value = payload.cubeName
-  consoleMode.value = 'pivot'
+  setConsoleMode('pivot')
 }
 
 const openPivotMdx = (payload: { cubeName: string; mdx: string }) => {
   const tab = store.createTab(payload.mdx, payload.cubeName)
-  consoleMode.value = 'console'
+  setConsoleMode('console')
   toast.success(`Opened "${tab.title}" in a new tab`)
 }
 
@@ -799,11 +974,39 @@ async function hydratePivotFromRoute() {
   }
   if (requestedMode === 'pivot') {
     consoleMode.value = 'pivot'
+  } else if (requestedMode === 'console') {
+    consoleMode.value = 'console'
   }
 }
 
+watch(
+  () => [route.query.mode, route.query.cube, route.query.report, route.query.pivot] as const,
+  () => {
+    void hydratePivotFromRoute()
+  },
+)
+
+watch(
+  () => schemaStore.activePath,
+  () => {
+    if (!showExplorer.value) {
+      void loadSemanticCubes()
+    }
+  },
+)
+
 const jumpToDiagnostic = (diag: MdxDiagnostic) => {
   editorRef.value?.revealLine(diag.startLine, diag.startCol)
+}
+
+const applyMdxQuickFix = (fix: MdxQuickFix) => {
+  editorRef.value?.applyQuickFix(fix)
+}
+
+const gotoNextMdxDiagnostic = () => {
+  if (mdxDiagnostics.value.length > 0) {
+    editorRef.value?.gotoNextDiagnostic(mdxDiagnostics.value)
+  }
 }
 
 const onKeydown = (e: KeyboardEvent) => {
@@ -822,6 +1025,24 @@ const onKeydown = (e: KeyboardEvent) => {
     e.stopPropagation()
     formatActiveMdx()
   }
+  if (e.key === 'F8' && consoleMode.value === 'console' && mdxDiagnostics.value.length > 0) {
+    e.preventDefault()
+    e.stopPropagation()
+    gotoNextMdxDiagnostic()
+  }
+  if (
+    e.key === 'Escape' &&
+    consoleMode.value === 'console' &&
+    activeTab.value?.running &&
+    !saveDialogOpen.value &&
+    !snippetsOpen.value &&
+    !renamingSavedId.value &&
+    !renamingTabId.value
+  ) {
+    e.preventDefault()
+    e.stopPropagation()
+    cancelQuery()
+  }
 }
 
 onMounted(() => {
@@ -832,6 +1053,9 @@ onMounted(() => {
     store.activateTab(store.tabs[0].id)
   }
   void hydratePivotFromRoute()
+  if (!showExplorer.value || semanticCubes.value.length === 0) {
+    void loadSemanticCubes()
+  }
   syncBreadcrumbs()
 })
 
@@ -919,7 +1143,7 @@ onUnmounted(() => {
             <button
               type="button"
               data-testid="mode-mdx"
-              @click="consoleMode = 'console'"
+              @click="setConsoleMode('console')"
               class="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded px-2 text-xs font-medium transition-colors"
               :class="consoleMode === 'console' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
             >
@@ -929,7 +1153,7 @@ onUnmounted(() => {
             <button
               type="button"
               data-testid="mode-pivot"
-              @click="consoleMode = 'pivot'"
+              @click="setConsoleMode('pivot')"
               class="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded px-2 text-xs font-medium transition-colors"
               :class="consoleMode === 'pivot' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
             >
@@ -959,6 +1183,7 @@ onUnmounted(() => {
             <button
               v-if="activeTab?.running"
               @click="cancelQuery"
+              title="Cancel running query (Esc)"
               class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-input px-2.5 text-xs font-medium transition-colors hover:bg-accent"
             >
               <Square class="h-3 w-3" />
@@ -1132,17 +1357,19 @@ onUnmounted(() => {
         </div>
         <div
           v-if="activeTab && diagnosticsOpen && mdxDiagnostics.length > 0"
-          class="max-h-32 shrink-0 overflow-y-auto border-t border-border bg-surface divide-y divide-border/60"
+          class="max-h-36 shrink-0 overflow-y-auto border-t border-border bg-surface divide-y divide-border/60"
           data-testid="mdx-diagnostics-drawer"
         >
-          <button
+          <div
             v-for="(diag, di) in mdxDiagnostics"
             :key="`${diag.startLine}-${diag.startCol}-${di}`"
-            type="button"
-            @click="jumpToDiagnostic(diag)"
-            class="flex w-full items-center justify-between gap-3 px-3 py-1 text-left text-[11px] transition-colors hover:bg-accent"
+            class="flex w-full items-center justify-between gap-2 px-3 py-1 text-[11px] transition-colors hover:bg-accent"
           >
-            <span class="flex min-w-0 items-center gap-2">
+            <button
+              type="button"
+              @click="jumpToDiagnostic(diag)"
+              class="flex min-w-0 flex-1 items-center gap-2 text-left"
+            >
               <XCircle
                 v-if="diag.severity === 'error'"
                 class="h-3 w-3 shrink-0 text-destructive"
@@ -1155,14 +1382,25 @@ onUnmounted(() => {
                 class="shrink-0 font-mono text-[10px] uppercase tracking-wider"
                 :class="diag.severity === 'error' ? 'text-destructive' : 'text-warning'"
               >
-                {{ diag.source === 'server' ? 'Server' : diag.severity }}
+                {{ diag.source === 'server' ? 'Server' : diag.code || diag.severity }}
               </span>
               <span class="truncate text-foreground">{{ diag.message }}</span>
-            </span>
-            <span class="shrink-0 font-mono text-[10px] tabular-nums text-fg-tertiary">
-              Ln {{ diag.startLine }}:{{ diag.startCol }}
-            </span>
-          </button>
+            </button>
+            <div class="flex shrink-0 items-center gap-2">
+              <button
+                v-if="diag.quickFix"
+                type="button"
+                @click.stop="applyMdxQuickFix(diag.quickFix)"
+                class="rounded border border-primary/40 bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary transition-colors hover:bg-primary/20"
+                :title="diag.quickFix.title"
+              >
+                Fix: {{ diag.quickFix.replacement }}
+              </button>
+              <span class="font-mono text-[10px] tabular-nums text-fg-tertiary">
+                Ln {{ diag.startLine }}:{{ diag.startCol }}
+              </span>
+            </div>
+          </div>
         </div>
         <div
           v-if="activeTab"
@@ -1487,8 +1725,25 @@ onUnmounted(() => {
             </div>
           </div>
           </div>
-          <div v-if="truncatedRowCount > 0" class="px-3 py-2 text-xs text-muted-foreground">
-            Showing first {{ RESULT_RENDER_LIMIT }} of {{ activeTab?.result?.rows.length }} rows — download CSV for the full result.
+          <div
+            v-if="truncatedRowCount > 0 || resultsWindow.isExpandedBeyondCap"
+            class="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 px-3 py-1.5 text-xs text-muted-foreground"
+            data-testid="results-render-cap-banner"
+          >
+            <span v-if="truncatedRowCount > 0">
+              Showing first {{ RESULT_RENDER_LIMIT }} of {{ resultsWindow.totalRows }} rows — download CSV for the full result.
+            </span>
+            <span v-else class="tabular-nums">
+              Showing all {{ resultsWindow.totalRows }} rows via virtual scroll.
+            </span>
+            <button
+              type="button"
+              data-testid="toggle-virtual-all-rows"
+              class="font-medium text-primary hover:underline tabular-nums"
+              @click="toggleShowAllRows"
+            >
+              {{ showAllRows ? `Cap to ${RESULT_RENDER_LIMIT} rows` : `Show all ${resultsWindow.totalRows} rows (virtualized)` }}
+            </button>
           </div>
         </div>
         <div v-if="activeTab?.result" class="flex h-7 items-center justify-between border-t px-3 text-xs text-muted-foreground">
@@ -1523,23 +1778,50 @@ onUnmounted(() => {
             Saved ({{ store.savedQueries.length }})
           </button>
         </div>
-        <button
-          v-if="rightPane === 'history'"
-          @click="clearHistory"
-          class="rounded p-1 text-muted-foreground transition-colors hover:bg-accent"
-          title="Clear history"
-        >
-          <Trash2 class="h-3.5 w-3.5" />
-        </button>
-        <button
-          v-else
-          @click="openSaveDialog"
-          :disabled="!activeTab?.mdx.trim()"
-          class="rounded p-1 text-muted-foreground transition-colors hover:bg-accent disabled:opacity-50"
-          title="Save current query"
-        >
-          <Plus class="h-3.5 w-3.5" />
-        </button>
+        <div class="flex items-center gap-0.5">
+          <button
+            type="button"
+            @click="exportWorkspaceJson"
+            class="rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            title="Export workspace JSON"
+            data-testid="export-workspace-btn"
+          >
+            <Download class="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            @click="triggerWorkspaceImport"
+            class="rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            title="Import workspace JSON"
+            data-testid="import-workspace-btn"
+          >
+            <Upload class="h-3.5 w-3.5" />
+          </button>
+          <input
+            ref="workspaceFileInput"
+            type="file"
+            accept=".json,.olap-workspace.json,application/json"
+            class="hidden"
+            @change="onWorkspaceFileSelected"
+          />
+          <button
+            v-if="rightPane === 'history'"
+            @click="clearHistory"
+            class="rounded p-1 text-muted-foreground transition-colors hover:bg-accent"
+            title="Clear history"
+          >
+            <Trash2 class="h-3.5 w-3.5" />
+          </button>
+          <button
+            v-else
+            @click="openSaveDialog"
+            :disabled="!activeTab?.mdx.trim()"
+            class="rounded p-1 text-muted-foreground transition-colors hover:bg-accent disabled:opacity-50"
+            title="Save current query"
+          >
+            <Plus class="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
       <div v-if="rightPane === 'history'" class="border-b p-2">
         <input

@@ -542,6 +542,15 @@ function syncBreadcrumbs() {
 }
 
 watch(
+  () => route.query.wizard,
+  (next) => {
+    if (next === '1') {
+      wizardOpen.value = true
+    }
+  },
+)
+
+watch(
   () => [store.activePath, activeFile.value?.dirty] as const,
   () => syncBreadcrumbs(),
 )

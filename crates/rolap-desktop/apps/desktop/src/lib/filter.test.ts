@@ -13,6 +13,7 @@ import {
   removeFilter,
   startDraft,
   updateDraft,
+  filtersToMdxQuery,
   type FilterState,
 } from './filter.ts'
 
@@ -147,4 +148,25 @@ test('startDraft replaces the draft', () => {
   const s1 = startDraft(emptyState, newDraft('f1', 'Brand', 'text'))
   const s2 = startDraft(s1, newDraft('f2', 'City', 'text'))
   assert.equal(s2.draft?.column, 'City')
+})
+
+test('filtersToMdxQuery compiles dimension slicers and measure Filter() expressions', () => {
+  const compiled = filtersToMdxQuery({
+    cube: 'Sales',
+    measure: 'Unit Sales',
+    rowAxisRef: '[Product].[Brand]',
+    filters: [
+      { id: '1', column: 'Time.Year', kind: 'text', op: 'eq', value: '2026', applied: true },
+      { id: '2', column: 'Measures.Unit Sales', kind: 'numeric', op: 'gt', value: '100', applied: true },
+      { id: '3', column: 'Product.Brand', kind: 'text', op: 'contains', value: 'Acme', applied: true },
+    ],
+  })
+
+  assert.equal(compiled.slicerCount, 1)
+  assert.equal(compiled.rowFilterCount, 2)
+  assert.equal(compiled.unmappedCount, 0)
+  assert.match(compiled.mdx, /WHERE \(\[Time\]\.\[Year\]\.\[2026\]\)/)
+  assert.match(compiled.mdx, /Filter\(/)
+  assert.match(compiled.mdx, /\[Measures\]\.\[Unit Sales\] > 100/)
+  assert.match(compiled.mdx, /InStr\(1, \[Product\]\.\[Brand\]\.CurrentMember\.Name, "Acme"\) > 0/)
 })

@@ -108,7 +108,7 @@ test.describe('J9 OLAP shorthands, Browser Pivot, Drillthrough & MCP/PG-Wire sni
     await startJourney(page, withFixture('populated', {}))
     await openPage(page, '/#/xmla', 'xmla_discover')
 
-    await page.getByRole('button', { name: 'MCP & PG-Wire' }).click()
+    await page.getByRole('button', { name: 'BI & Protocol Endpoints' }).click()
     await expect(page.getByText('Governed MCP Server (Claude Desktop / Cursor)')).toBeVisible()
     await expect(page.getByText('PostgreSQL Wire v3 BI (DBeaver / Grafana / Metabase / psql)')).toBeVisible()
     await expect(page.getByText(/"mcpServers"/)).toBeVisible()

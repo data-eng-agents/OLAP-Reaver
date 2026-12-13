@@ -1,4 +1,4 @@
-# Captures the live OlapAssist Studio (rolap-desktop) window to a PNG.
+# Captures the live OLAP Reaver (rolap-desktop) window to a PNG.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts/capture-app-window.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts/capture-app-window.ps1 -Out "$env:TEMP\shot.png"
@@ -12,8 +12,8 @@
 # copies its client rect to a bitmap.
 #
 # Notes that cost time otherwise:
-#   - The window title is "ROLAP Manager" (tauri.conf.json productName), while
-#     the UI says "OlapAssist Studio". Select by process name, never by title.
+#   - The window title is "OLAP Reaver" (tauri.conf.json productName). Select by
+#     process name, never by title.
 #   - A debug build loads devUrl http://localhost:1420, so Vite must be up or
 #     the capture is a "can't reach this page" error page - which is itself a
 #     useful finding, but not a UI screenshot. Start Vite with `--host

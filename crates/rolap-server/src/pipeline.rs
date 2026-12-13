@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rolap_connector::{
-    ClickHouseConnector, DatabaseConnector, DorisConnector, DuckDBConnector, StarRocksConnector,
+    default_adbc_driver_for, AdbcExternalConfig, AdbcExternalConnector, ClickHouseConnector,
+    DatabaseConnector, DorisConnector, DuckDBConnector, FlightSqlClientConnector, StarRocksConnector,
 };
 use rolap_semantic::{DatasourceConfig, DatasourceKind, SemanticModel};
 
@@ -105,6 +106,77 @@ pub fn build_connector_for(
             DuckDBConnector::connect(endpoint, username, password, database)
                 .map_err(|e| anyhow::anyhow!("duckdb connector: {e}"))?,
         )),
+        DatasourceKind::FlightSql => {
+            let dialect = options
+                .get("dialect")
+                .map(String::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("postgres");
+            Ok(Arc::new(
+                FlightSqlClientConnector::connect_with_dialect(
+                    endpoint, username, password, database, dialect,
+                )
+                .map_err(|e| anyhow::anyhow!("flight_sql connector: {e}"))?,
+            ))
+        }
+        DatasourceKind::Postgres
+        | DatasourceKind::Snowflake
+        | DatasourceKind::BigQuery
+        | DatasourceKind::Databricks
+        | DatasourceKind::Trino
+        | DatasourceKind::Adbc => {
+            let transport = options
+                .get("transport")
+                .map(String::as_str)
+                .map(str::trim)
+                .map(str::to_ascii_lowercase);
+            let dialect = options
+                .get("dialect")
+                .map(String::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| kind.dialect_key());
+
+            if transport.as_deref() == Some("flight_sql") {
+                return Ok(Arc::new(
+                    FlightSqlClientConnector::connect_with_dialect(
+                        endpoint, username, password, database, dialect,
+                    )
+                    .map_err(|e| anyhow::anyhow!("{} flight_sql connector: {e}", kind.as_str()))?,
+                ));
+            }
+
+            let driver = options
+                .get("adbc_driver")
+                .map(String::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| default_adbc_driver_for(dialect).to_string());
+            let entrypoint = options
+                .get("adbc_entrypoint")
+                .map(String::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+
+            Ok(Arc::new(
+                AdbcExternalConnector::connect(
+                    endpoint,
+                    username,
+                    password,
+                    database,
+                    AdbcExternalConfig {
+                        driver,
+                        entrypoint,
+                        dialect_id: dialect.to_string(),
+                        options: options.clone(),
+                    },
+                )
+                .map_err(|e| anyhow::anyhow!("{} adbc connector: {e}", kind.as_str()))?,
+            ))
+        }
     }
 }
 
@@ -240,8 +312,91 @@ fn primary_connector_for(
             };
             Ok((cfg, conn))
         }
+        "flight_sql" | "flightsql" => {
+            let endpoint = std::env::var("ROLAP_FLIGHT_SQL_ENDPOINT")
+                .unwrap_or_else(|_| "grpc://127.0.0.1:8815".to_string());
+            let username = std::env::var("ROLAP_FLIGHT_SQL_USER").unwrap_or_default();
+            let password = std::env::var("ROLAP_FLIGHT_SQL_PASSWORD").unwrap_or_default();
+            let database = std::env::var("ROLAP_FLIGHT_SQL_DATABASE").unwrap_or_default();
+            let mut options = BTreeMap::new();
+            if let Ok(dialect) = std::env::var("ROLAP_FLIGHT_SQL_DIALECT") {
+                if !dialect.trim().is_empty() {
+                    options.insert("dialect".to_string(), dialect);
+                }
+            }
+            let conn = build_connector_for(
+                DatasourceKind::FlightSql,
+                &endpoint,
+                &username,
+                &password,
+                &database,
+                &options,
+            )?;
+            let cfg = DatasourceConfig {
+                name: primary_ds_name,
+                kind: DatasourceKind::FlightSql,
+                endpoint,
+                database,
+                username,
+                password_ref: std::env::var("ROLAP_FLIGHT_SQL_PASSWORD")
+                    .ok()
+                    .filter(|p| !p.is_empty())
+                    .map(|_| "env:ROLAP_FLIGHT_SQL_PASSWORD".to_string()),
+                options,
+            };
+            Ok((cfg, conn))
+        }
+        "postgres" | "postgresql" | "snowflake" | "bigquery" | "databricks" | "trino"
+        | "presto" | "adbc" => {
+            let kind = match normalized.as_str() {
+                "snowflake" => DatasourceKind::Snowflake,
+                "bigquery" => DatasourceKind::BigQuery,
+                "databricks" => DatasourceKind::Databricks,
+                "trino" | "presto" => DatasourceKind::Trino,
+                "adbc" => DatasourceKind::Adbc,
+                _ => DatasourceKind::Postgres,
+            };
+            let endpoint = std::env::var("ROLAP_ADBC_URI")
+                .or_else(|_| std::env::var("ROLAP_DATABASE_URL"))
+                .unwrap_or_else(|_| "postgresql://127.0.0.1:5432/foodmart".to_string());
+            let username = std::env::var("ROLAP_ADBC_USER").unwrap_or_default();
+            let password = std::env::var("ROLAP_ADBC_PASSWORD").unwrap_or_default();
+            let database = std::env::var("ROLAP_ADBC_DATABASE").unwrap_or_default();
+            let mut options = BTreeMap::new();
+            if let Ok(drv) = std::env::var("ROLAP_ADBC_DRIVER") {
+                if !drv.trim().is_empty() {
+                    options.insert("adbc_driver".to_string(), drv);
+                }
+            }
+            if let Ok(tr) = std::env::var("ROLAP_ADBC_TRANSPORT") {
+                if !tr.trim().is_empty() {
+                    options.insert("transport".to_string(), tr);
+                }
+            }
+            let conn = build_connector_for(
+                kind,
+                &endpoint,
+                &username,
+                &password,
+                &database,
+                &options,
+            )?;
+            let cfg = DatasourceConfig {
+                name: primary_ds_name,
+                kind,
+                endpoint,
+                database,
+                username,
+                password_ref: std::env::var("ROLAP_ADBC_PASSWORD")
+                    .ok()
+                    .filter(|p| !p.is_empty())
+                    .map(|_| "env:ROLAP_ADBC_PASSWORD".to_string()),
+                options,
+            };
+            Ok((cfg, conn))
+        }
         other => anyhow::bail!(
-            "unsupported backend `{other}` (expected clickhouse, doris, starrocks, duckdb, or iceberg_rest)"
+            "unsupported backend `{other}` (expected clickhouse, doris, starrocks, duckdb, iceberg_rest, postgres, snowflake, bigquery, databricks, trino, flight_sql, or adbc)"
         ),
     }
 }
@@ -542,5 +697,44 @@ mod tests {
         assert!(summaries
             .iter()
             .any(|d| d.name == "polaris_lake" && d.is_lakehouse && d.dialect == "duckdb"));
+    }
+
+    #[test]
+    fn build_connector_for_supports_cloud_warehouses_and_flight_sql() {
+        let opts = BTreeMap::new();
+        let pg = build_connector_for(
+            DatasourceKind::Postgres,
+            "postgresql://127.0.0.1:5432/foodmart",
+            "rolap",
+            "",
+            "foodmart",
+            &opts,
+        )
+        .expect("postgres ADBC connector must construct");
+        assert_eq!(pg.name(), "postgres");
+
+        let mut trino_opts = BTreeMap::new();
+        trino_opts.insert("transport".to_string(), "flight_sql".to_string());
+        let trino = build_connector_for(
+            DatasourceKind::Trino,
+            "grpc://127.0.0.1:8815",
+            "alice",
+            "",
+            "analytics",
+            &trino_opts,
+        )
+        .expect("trino flight_sql connector must construct");
+        assert_eq!(trino.name(), "trino");
+
+        let sf = build_connector_for(
+            DatasourceKind::Snowflake,
+            "snowflake://acct.snowflakecomputing.com",
+            "bi_ro",
+            "",
+            "ANALYTICS",
+            &opts,
+        )
+        .expect("snowflake ADBC connector must construct");
+        assert_eq!(sf.name(), "snowflake");
     }
 }

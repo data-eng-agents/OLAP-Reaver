@@ -7,7 +7,7 @@ import { useSchemaStore } from '@/stores/schema'
 import { useQueryTabsStore } from '@/stores/queryTabs'
 import { useToast } from '@/composables/useToast'
 import { invoke } from '@/lib/tauri'
-import { opLabel, opRequiresValue, type Filter, type FilterKind } from '@/lib/filter'
+import { filtersToMdxQuery, type Filter, type FilterKind } from '@/lib/filter'
 import FilterBuilder from '@/components/FilterBuilder.vue'
 import Button from '@/components/ui/button.vue'
 
@@ -103,16 +103,14 @@ const onChange = (filters: Filter[]) => {
 const openFilteredQueryInConsole = () => {
   const cube = loadedCube.value?.name || 'Sales'
   const measure = loadedCube.value?.measures[0] || 'Unit Sales'
-  const dimAxis = loadedCube.value?.firstDimRef
-    ? `,\n  {${loadedCube.value.firstDimRef}.Members} ON ROWS`
-    : ''
-  const comments = appliedFilters.value
-    .map((f) => `-- Filter: ${f.column} ${opLabel(f.op)}${opRequiresValue(f.op) ? ` ${f.value}` : ''}`)
-    .join('\n')
-
-  const mdx = `${comments}\nSELECT\n  {[Measures].[${measure}]} ON COLUMNS${dimAxis}\nFROM [${cube}]`
-  queryTabs.createTab(mdx, `${cube} · Filtered`)
-  toast.success('Opened filtered MDX starter in Query Console')
+  const compiled = filtersToMdxQuery({
+    cube,
+    measure,
+    rowAxisRef: loadedCube.value?.firstDimRef,
+    filters: appliedFilters.value,
+  })
+  queryTabs.createTab(compiled.mdx, `${cube} · Filtered`)
+  toast.success('Opened filtered MDX query in Query Console')
   void router.push('/query')
 }
 </script>

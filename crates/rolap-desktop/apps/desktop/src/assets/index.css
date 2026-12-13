@@ -281,3 +281,17 @@
     }
   }
 }
+
+.mdx-squiggle-error {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-color: var(--destructive);
+  text-underline-offset: 3px;
+}
+
+.mdx-squiggle-warning {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-color: var(--warning);
+  text-underline-offset: 3px;
+}

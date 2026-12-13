@@ -71,6 +71,11 @@ const isSqlHttpEngine = computed(
   () => form.value.type === 'starrocks' || form.value.type === 'doris',
 )
 const isIcebergRest = computed(() => form.value.type === 'iceberg_rest')
+const isCloudOrAdbcEngine = computed(() =>
+  ['postgres', 'snowflake', 'bigquery', 'databricks', 'trino', 'flight_sql', 'adbc'].includes(
+    form.value.type,
+  ),
+)
 const selectedEngineUnlocked = computed(() => licenseStore.supportsEngine(selectedType.value))
 const selectedRequiredTier = computed(() => licenseStore.engineRequirement(selectedType.value))
 
@@ -87,7 +92,8 @@ const pickEngine = (engineType: SupportedDbType, advance = false) => {
   selectedType.value = engineType
   const existingNames = connStore.connections.map((c) => c.name)
   form.value = buildDraftForEngine(engineType, existingNames)
-  showAdvanced.value = engineType === 'iceberg_rest'
+  showAdvanced.value =
+    engineType === 'iceberg_rest' || engineType === 'adbc' || engineType === 'databricks'
   hostProbeStatus.value = null
   savedState.value = null
   if (advance) {
@@ -564,6 +570,56 @@ onMounted(() => {
                     @update:model-value="setOption('s3_secret_key_ref', String($event ?? ''))"
                   />
                 </div>
+              </div>
+            </div>
+
+            <div v-if="isCloudOrAdbcEngine" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div class="space-y-1.5">
+                <Label for="wiz-opt-transport">Transport Protocol</Label>
+                <select
+                  id="wiz-opt-transport"
+                  :value="form.options.transport ?? (form.type === 'flight_sql' ? 'flight_sql' : 'adbc')"
+                  class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-xs shadow-sm"
+                  @change="setOption('transport', ($event.target as HTMLSelectElement).value)"
+                >
+                  <option value="adbc">External ADBC Driver (adbc_driver_manager)</option>
+                  <option value="flight_sql">Arrow Flight SQL (Direct gRPC)</option>
+                </select>
+              </div>
+              <div class="space-y-1.5">
+                <Label for="wiz-opt-auth-mode">Auth Mode</Label>
+                <select
+                  id="wiz-opt-auth-mode"
+                  :value="form.options.auth_mode ?? 'password'"
+                  class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-xs shadow-sm"
+                  @change="setOption('auth_mode', ($event.target as HTMLSelectElement).value)"
+                >
+                  <option value="password">Password / Keychain</option>
+                  <option value="key_pair">Key Pair (env:SNOWFLAKE_PRIVATE_KEY_PEM)</option>
+                  <option value="oauth_m2m">OAuth M2M (env:*_OAUTH_SECRET)</option>
+                  <option value="pat">Personal Access Token (env:DATABRICKS_TOKEN)</option>
+                  <option value="service_account">Service Account JSON (env:GOOGLE_APPLICATION_CREDENTIALS)</option>
+                </select>
+              </div>
+              <div class="space-y-1.5">
+                <Label for="wiz-opt-adbc-driver">ADBC Driver Library</Label>
+                <Input
+                  id="wiz-opt-adbc-driver"
+                  :model-value="form.options.adbc_driver ?? ''"
+                  placeholder="adbc_driver_postgresql"
+                  class="font-mono text-xs"
+                  @update:model-value="setOption('adbc_driver', String($event ?? ''))"
+                />
+              </div>
+              <div class="space-y-1.5">
+                <Label for="wiz-opt-dialect">SQL Dialect Override (optional)</Label>
+                <Input
+                  id="wiz-opt-dialect"
+                  :model-value="form.options.dialect ?? ''"
+                  :placeholder="form.type"
+                  class="font-mono text-xs"
+                  @update:model-value="setOption('dialect', String($event ?? ''))"
+                />
               </div>
             </div>
           </div>

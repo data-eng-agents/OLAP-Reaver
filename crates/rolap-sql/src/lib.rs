@@ -27,13 +27,16 @@ pub mod clickhouse;
 pub mod doris;
 pub mod duckdb;
 pub mod starrocks;
+pub mod warehouses;
 
 /// SQL compilation failures: unknown backends and plan shapes outside the
 /// lowering's spine grammar (see module docs).
 #[derive(Debug, thiserror::Error)]
 pub enum SqlError {
-    /// `backend` is not `"clickhouse"`, `"doris"`, `"starrocks"`, or `"duckdb"`.
-    #[error("unknown backend '{0}' (supported: 'clickhouse', 'doris', 'starrocks', 'duckdb')")]
+    /// `backend` is not a supported SQL dialect.
+    #[error(
+        "unknown backend '{0}' (supported: 'clickhouse', 'doris', 'starrocks', 'duckdb', 'postgres', 'snowflake', 'bigquery', 'databricks', 'trino')"
+    )]
     UnknownBackend(String),
     /// Plan shape the flat spine compiler cannot represent faithfully.
     #[error("unsupported plan shape for SQL compilation: {0}")]
@@ -49,8 +52,7 @@ pub struct Explained {
     pub capabilities_used: Vec<String>,
 }
 
-/// Compile a relational plan node to a SQL string for `backend`
-/// (`"clickhouse"` | `"duckdb"`).
+/// Compile a relational plan node to a SQL string for `backend`.
 pub fn compile(rel: &RelNode, backend: &str, caps: &Capabilities) -> Result<String, SqlError> {
     let explained = explain(rel, backend, caps)?;
     tracing::debug!(backend, sql_len = explained.sql.len(), "compiled SQL");
@@ -75,21 +77,34 @@ pub(crate) enum Dialect {
     DuckDB,
     Doris,
     StarRocks,
+    Postgres,
+    Snowflake,
+    BigQuery,
+    Databricks,
+    Trino,
 }
 
 impl Dialect {
     fn parse(backend: &str) -> Result<Self, SqlError> {
-        match backend {
+        match backend.trim().to_ascii_lowercase().as_str() {
             "clickhouse" => Ok(Self::ClickHouse),
             "duckdb" => Ok(Self::DuckDB),
             "doris" => Ok(Self::Doris),
             "starrocks" => Ok(Self::StarRocks),
+            "postgres" | "postgresql" | "redshift" | "greenplum" => Ok(Self::Postgres),
+            "snowflake" => Ok(Self::Snowflake),
+            "bigquery" => Ok(Self::BigQuery),
+            "databricks" => Ok(Self::Databricks),
+            "trino" | "presto" => Ok(Self::Trino),
             other => Err(SqlError::UnknownBackend(other.to_string())),
         }
     }
 
     fn uses_backticks(self) -> bool {
-        matches!(self, Self::Doris | Self::StarRocks)
+        matches!(
+            self,
+            Self::Doris | Self::StarRocks | Self::BigQuery | Self::Databricks
+        )
     }
 
     fn render_agg_with_ctes(
@@ -104,6 +119,9 @@ impl Dialect {
             Self::DuckDB => duckdb::render_agg_in_ctes(agg, cte_names),
             Self::Doris => doris::render_agg_in_ctes(agg, caps, used, cte_names),
             Self::StarRocks => starrocks::render_agg_in_ctes(agg, caps, used, cte_names),
+            Self::Postgres | Self::Snowflake | Self::BigQuery | Self::Databricks | Self::Trino => {
+                warehouses::render_agg_in_ctes(self, agg, caps, used, cte_names)
+            }
         }
     }
 }
@@ -573,8 +591,14 @@ fn render_select(sel: &Select, dialect: Dialect, cte_names: &[String]) -> Result
             .iter()
             .map(|(l, r)| match kind {
                 rolap_ir::JoinKind::LeftNullSafe => match dialect {
-                    Dialect::Doris | Dialect::StarRocks => format!("{l} <=> {r}"),
-                    Dialect::DuckDB => format!("{l} IS NOT DISTINCT FROM {r}"),
+                    Dialect::Doris | Dialect::StarRocks | Dialect::Databricks => {
+                        format!("{l} <=> {r}")
+                    }
+                    Dialect::DuckDB
+                    | Dialect::Postgres
+                    | Dialect::Snowflake
+                    | Dialect::BigQuery
+                    | Dialect::Trino => format!("{l} IS NOT DISTINCT FROM {r}"),
                     Dialect::ClickHouse => {
                         format!("({l} = {r} OR ({l} IS NULL AND {r} IS NULL))")
                     }
@@ -726,6 +750,44 @@ fn render_time_part_for(dialect: Dialect, part: RelTimePart, col_sql: &str) -> S
         (Dialect::Doris | Dialect::StarRocks, RelTimePart::Day) => {
             format!("DATE_FORMAT({col_sql}, '%Y-%m-%d')")
         }
+        (Dialect::Postgres, RelTimePart::Year) => {
+            format!("CAST(EXTRACT(YEAR FROM {col_sql}) AS INTEGER)")
+        }
+        (Dialect::Postgres, RelTimePart::Quarter) => {
+            format!("('Q' || CAST(EXTRACT(QUARTER FROM {col_sql}) AS TEXT))")
+        }
+        (Dialect::Postgres, RelTimePart::Month) => format!("TO_CHAR({col_sql}, 'YYYY-MM')"),
+        (Dialect::Postgres, RelTimePart::Day) => format!("TO_CHAR({col_sql}, 'YYYY-MM-DD')"),
+        (Dialect::Snowflake, RelTimePart::Year) => format!("YEAR({col_sql})"),
+        (Dialect::Snowflake, RelTimePart::Quarter) => {
+            format!("CONCAT('Q', QUARTER({col_sql}))")
+        }
+        (Dialect::Snowflake, RelTimePart::Month) => format!("TO_CHAR({col_sql}, 'YYYY-MM')"),
+        (Dialect::Snowflake, RelTimePart::Day) => format!("TO_CHAR({col_sql}, 'YYYY-MM-DD')"),
+        (Dialect::BigQuery, RelTimePart::Year) => format!("EXTRACT(YEAR FROM {col_sql})"),
+        (Dialect::BigQuery, RelTimePart::Quarter) => {
+            format!("CONCAT('Q', CAST(EXTRACT(QUARTER FROM {col_sql}) AS STRING))")
+        }
+        (Dialect::BigQuery, RelTimePart::Month) => {
+            format!("FORMAT_DATE('%Y-%m', DATE({col_sql}))")
+        }
+        (Dialect::BigQuery, RelTimePart::Day) => {
+            format!("FORMAT_DATE('%Y-%m-%d', DATE({col_sql}))")
+        }
+        (Dialect::Databricks, RelTimePart::Year) => format!("YEAR({col_sql})"),
+        (Dialect::Databricks, RelTimePart::Quarter) => {
+            format!("CONCAT('Q', QUARTER({col_sql}))")
+        }
+        (Dialect::Databricks, RelTimePart::Month) => format!("DATE_FORMAT({col_sql}, 'yyyy-MM')"),
+        (Dialect::Databricks, RelTimePart::Day) => {
+            format!("DATE_FORMAT({col_sql}, 'yyyy-MM-dd')")
+        }
+        (Dialect::Trino, RelTimePart::Year) => format!("YEAR({col_sql})"),
+        (Dialect::Trino, RelTimePart::Quarter) => {
+            format!("CONCAT('Q', CAST(QUARTER({col_sql}) AS VARCHAR))")
+        }
+        (Dialect::Trino, RelTimePart::Month) => format!("DATE_FORMAT({col_sql}, '%Y-%m')"),
+        (Dialect::Trino, RelTimePart::Day) => format!("DATE_FORMAT({col_sql}, '%Y-%m-%d')"),
     }
 }
 
@@ -753,7 +815,7 @@ fn render_date_add_for(dialect: Dialect, amount: i32, unit: OffsetUnit, expr_sql
             let abs_n = amount.unsigned_abs();
             format!("({expr_sql} {op} INTERVAL '{abs_n} {unit_word}')")
         }
-        Dialect::Doris | Dialect::StarRocks => {
+        Dialect::Doris | Dialect::StarRocks | Dialect::BigQuery => {
             let unit_kw = match unit {
                 OffsetUnit::Year => "YEAR",
                 OffsetUnit::Quarter => "QUARTER",
@@ -764,6 +826,47 @@ fn render_date_add_for(dialect: Dialect, amount: i32, unit: OffsetUnit, expr_sql
             let fn_name = if amount < 0 { "DATE_SUB" } else { "DATE_ADD" };
             let abs_n = amount.unsigned_abs();
             format!("{fn_name}({expr_sql}, INTERVAL {abs_n} {unit_kw})")
+        }
+        Dialect::Postgres => {
+            let (scaled, unit_word) = match unit {
+                OffsetUnit::Year => (amount.unsigned_abs(), "year"),
+                OffsetUnit::Quarter => (amount.unsigned_abs() * 3, "month"),
+                OffsetUnit::Month => (amount.unsigned_abs(), "month"),
+                OffsetUnit::Week => (amount.unsigned_abs(), "week"),
+                OffsetUnit::Day => (amount.unsigned_abs(), "day"),
+            };
+            let op = if amount < 0 { "-" } else { "+" };
+            format!("({expr_sql} {op} INTERVAL '{scaled} {unit_word}')")
+        }
+        Dialect::Snowflake => {
+            let unit_kw = match unit {
+                OffsetUnit::Year => "YEAR",
+                OffsetUnit::Quarter => "QUARTER",
+                OffsetUnit::Month => "MONTH",
+                OffsetUnit::Week => "WEEK",
+                OffsetUnit::Day => "DAY",
+            };
+            format!("DATEADD({unit_kw}, {amount}, {expr_sql})")
+        }
+        Dialect::Databricks => {
+            let unit_kw = match unit {
+                OffsetUnit::Year => "YEAR",
+                OffsetUnit::Quarter => "QUARTER",
+                OffsetUnit::Month => "MONTH",
+                OffsetUnit::Week => "WEEK",
+                OffsetUnit::Day => "DAY",
+            };
+            format!("TIMESTAMPADD({unit_kw}, {amount}, {expr_sql})")
+        }
+        Dialect::Trino => {
+            let unit_word = match unit {
+                OffsetUnit::Year => "year",
+                OffsetUnit::Quarter => "quarter",
+                OffsetUnit::Month => "month",
+                OffsetUnit::Week => "week",
+                OffsetUnit::Day => "day",
+            };
+            format!("DATE_ADD('{unit_word}', {amount}, {expr_sql})")
         }
     }
 }
@@ -1548,11 +1651,103 @@ mod tests {
         assert!(ch.contains("HAVING (sum(\"dw\".\"orders\".\"amount\") > 100)"), "{ch}");
         assert!(ch.contains("ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"), "{ch}");
 
-        for backend in ["duckdb", "doris", "starrocks"] {
+        for backend in [
+            "duckdb",
+            "doris",
+            "starrocks",
+            "postgres",
+            "snowflake",
+            "bigquery",
+            "databricks",
+            "trino",
+        ] {
             let sql = compile(&plan, backend, &caps_exact()).unwrap();
             assert!(!sql.contains(" FINAL"), "{backend} must not emit ClickHouse FINAL: {sql}");
             assert!(sql.contains("HAVING (sum("), "{backend}: {sql}");
             assert!(sql.contains("OVER (ORDER BY"), "{backend}: {sql}");
         }
+    }
+
+    #[test]
+    fn analytical_cloud_warehouse_dialects_compile_full_olap_plans() {
+        let plan = RelNode::Aggregate {
+            source: Box::new(RelNode::Join {
+                left: Box::new(RelNode::Filter {
+                    source: Box::new(RelNode::Scan {
+                        table: "analytics.dw.dim_date".to_string(),
+                    }),
+                    predicate: Expr::Binary {
+                        left: Box::new(Expr::Column("analytics.dw.dim_date.order_ts".to_string())),
+                        op: BinOp::GtEq,
+                        right: Box::new(Expr::DateAdd {
+                            amount: -1,
+                            unit: OffsetUnit::Quarter,
+                            expr: Box::new(Expr::Str("2025-04-01".to_string())),
+                        }),
+                    },
+                }),
+                right: Box::new(RelNode::Scan {
+                    table: "analytics.dw.fact_sales".to_string(),
+                }),
+                keys: vec![(
+                    "analytics.dw.dim_date.date_id".to_string(),
+                    "analytics.dw.fact_sales.date_id".to_string(),
+                )],
+                kind: JoinKind::LeftNullSafe,
+            }),
+            group_by: vec![
+                "analytics.dw.dim_date.order_ts#year".to_string(),
+                "analytics.dw.dim_date.order_ts#month".to_string(),
+            ],
+            measures: vec![
+                AggExpr {
+                    alias: "Revenue".to_string(),
+                    aggregation: Aggregation::Sum,
+                    column: Some("analytics.dw.fact_sales.amount".to_string()),
+                },
+                AggExpr {
+                    alias: "Customers".to_string(),
+                    aggregation: Aggregation::CountDistinct,
+                    column: Some("analytics.dw.fact_sales.customer_id".to_string()),
+                },
+            ],
+        };
+
+        let pg = compile(&plan, "postgres", &caps_exact()).unwrap();
+        assert!(pg.contains("FROM \"analytics\".\"dw\".\"dim_date\""), "{pg}");
+        assert!(pg.contains("IS NOT DISTINCT FROM"), "{pg}");
+        assert!(pg.contains("TO_CHAR(\"analytics\".\"dw\".\"dim_date\".\"order_ts\", 'YYYY-MM')"), "{pg}");
+        assert!(pg.contains("INTERVAL '3 month'"), "{pg}");
+        assert!(pg.contains("count(DISTINCT "), "{pg}");
+        sqlparser::parser::Parser::parse_sql(&sqlparser::dialect::PostgreSqlDialect {}, &pg)
+            .unwrap_or_else(|e| panic!("unparsable postgres SQL: {e}\n{pg}"));
+
+        let sf = compile(&plan, "snowflake", &caps_approx()).unwrap();
+        assert!(sf.contains("DATEADD(QUARTER, -1, '2025-04-01')"), "{sf}");
+        assert!(sf.contains("approx_count_distinct("), "{sf}");
+        sqlparser::parser::Parser::parse_sql(&sqlparser::dialect::SnowflakeDialect {}, &sf)
+            .unwrap_or_else(|e| panic!("unparsable snowflake SQL: {e}\n{sf}"));
+
+        let bq = compile(&plan, "bigquery", &caps_approx()).unwrap();
+        assert!(bq.contains("FROM `analytics`.`dw`.`dim_date`"), "{bq}");
+        assert!(bq.contains("FORMAT_DATE('%Y-%m', DATE("), "{bq}");
+        assert!(bq.contains("DATE_SUB('2025-04-01', INTERVAL 1 QUARTER)"), "{bq}");
+        assert!(bq.contains("approx_count_distinct("), "{bq}");
+        sqlparser::parser::Parser::parse_sql(&sqlparser::dialect::BigQueryDialect {}, &bq)
+            .unwrap_or_else(|e| panic!("unparsable bigquery SQL: {e}\n{bq}"));
+
+        let dbx = compile(&plan, "databricks", &caps_approx()).unwrap();
+        assert!(dbx.contains("FROM `analytics`.`dw`.`dim_date`"), "{dbx}");
+        assert!(dbx.contains(" <=> "), "{dbx}");
+        assert!(dbx.contains("TIMESTAMPADD(QUARTER, -1, '2025-04-01')"), "{dbx}");
+        assert!(dbx.contains("DATE_FORMAT("), "{dbx}");
+        assert!(dbx.contains("approx_count_distinct("), "{dbx}");
+
+        let trino = compile(&plan, "trino", &caps_approx()).unwrap();
+        assert!(trino.contains("FROM \"analytics\".\"dw\".\"dim_date\""), "{trino}");
+        assert!(trino.contains("DATE_ADD('quarter', -1, '2025-04-01')"), "{trino}");
+        assert!(trino.contains("approx_distinct("), "{trino}");
+        sqlparser::parser::Parser::parse_sql(&sqlparser::dialect::AnsiDialect {}, &trino)
+            .unwrap_or_else(|e| panic!("unparsable trino SQL: {e}\n{trino}"));
     }
 }

@@ -29,6 +29,13 @@ pub enum DatasourceKind {
     Delta,
     ParquetS3,
     DuckLake,
+    Postgres,
+    Snowflake,
+    BigQuery,
+    Databricks,
+    Trino,
+    FlightSql,
+    Adbc,
 }
 
 impl DatasourceKind {
@@ -50,6 +57,11 @@ impl DatasourceKind {
             Self::DuckDB | Self::IcebergRest | Self::Delta | Self::ParquetS3 | Self::DuckLake => {
                 "duckdb"
             }
+            Self::Postgres | Self::FlightSql | Self::Adbc => "postgres",
+            Self::Snowflake => "snowflake",
+            Self::BigQuery => "bigquery",
+            Self::Databricks => "databricks",
+            Self::Trino => "trino",
         }
     }
 
@@ -63,6 +75,13 @@ impl DatasourceKind {
             Self::Delta => "delta",
             Self::ParquetS3 => "parquet_s3",
             Self::DuckLake => "ducklake",
+            Self::Postgres => "postgres",
+            Self::Snowflake => "snowflake",
+            Self::BigQuery => "bigquery",
+            Self::Databricks => "databricks",
+            Self::Trino => "trino",
+            Self::FlightSql => "flight_sql",
+            Self::Adbc => "adbc",
         }
     }
 }
@@ -339,5 +358,27 @@ mod tests {
         );
         assert!(reg.get("Finance").is_some());
         assert!(reg.primary_model().is_some());
+    }
+
+    #[test]
+    fn warehouse_and_universal_kinds_serialize_and_report_dialects() {
+        let cases = [
+            (DatasourceKind::Postgres, "postgres", "postgres"),
+            (DatasourceKind::Snowflake, "snowflake", "snowflake"),
+            (DatasourceKind::BigQuery, "bigquery", "bigquery"),
+            (DatasourceKind::Databricks, "databricks", "databricks"),
+            (DatasourceKind::Trino, "trino", "trino"),
+            (DatasourceKind::FlightSql, "flight_sql", "postgres"),
+            (DatasourceKind::Adbc, "adbc", "postgres"),
+        ];
+        for (kind, wire, dialect) in cases {
+            assert_eq!(kind.as_str(), wire);
+            assert_eq!(kind.dialect_key(), dialect);
+            assert!(!kind.is_lakehouse_or_duckdb());
+            let json = serde_json::to_string(&kind).unwrap();
+            assert_eq!(json, format!("\"{wire}\""));
+            let round_trip: DatasourceKind = serde_json::from_str(&json).unwrap();
+            assert_eq!(round_trip, kind);
+        }
     }
 }

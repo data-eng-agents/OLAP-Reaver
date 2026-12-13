@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
-import { useRoute } from 'vue-router'
-import { Server, FileCode, Network, FileText, Terminal, Database, Copy, Check, Wand2, Download, FileSpreadsheet, Code2, FolderTree, Activity } from '@lucide/vue'
+import { useRoute, useRouter } from 'vue-router'
+import { Server, FileCode, Network, FileText, Terminal, Database, Copy, Check, Wand2, Download, FileSpreadsheet, Code2, FolderTree, Activity, SlidersHorizontal } from '@lucide/vue'
 import Select from '@/components/ui/select.vue'
 import Button from '@/components/ui/button.vue'
 import DiscoverPanel from '@/components/xmla/DiscoverPanel.vue'
 import CubeGraphPanel from '@/components/xmla/CubeGraphPanel.vue'
 import XmlaExplorer from '@/components/xmla/XmlaExplorer.vue'
 import FlightStreamDiagnosticsPanel from '@/components/xmla/FlightStreamDiagnosticsPanel.vue'
+import TabularEndpointConfigPanel from '@/components/xmla/TabularEndpointConfigPanel.vue'
 import { useSchemaStore } from '@/stores/schema'
+import { useConnectionsStore } from '@/stores/connections'
 import { useBreadcrumbs } from '@/composables/useBreadcrumbs'
 import { invoke } from '@/lib/tauri'
 import { emitWorkspaceEvent } from '@/lib/events'
@@ -17,12 +19,15 @@ import {
   buildPbidsDocument,
   buildPowerQueryMAuthNotes,
   buildPowerQueryMDocument,
+  resolveBiCatalogName,
 } from '@/lib/pivotMatrix'
 
-type Tab = 'discover' | 'explorer' | 'schema' | 'graph' | 'connections' | 'flight'
+type Tab = 'discover' | 'explorer' | 'schema' | 'graph' | 'connections' | 'flight' | 'endpoint'
 
 const route = useRoute()
+const router = useRouter()
 const store = useSchemaStore()
+const connStore = useConnectionsStore()
 
 function parseTabQuery(raw: unknown): Tab | null {
   if (typeof raw !== 'string') return null
@@ -33,7 +38,8 @@ function parseTabQuery(raw: unknown): Tab | null {
     normalized === 'schema' ||
     normalized === 'graph' ||
     normalized === 'connections' ||
-    normalized === 'flight'
+    normalized === 'flight' ||
+    normalized === 'endpoint'
   ) {
     return normalized
   }
@@ -42,10 +48,19 @@ function parseTabQuery(raw: unknown): Tab | null {
 
 const tab = ref<Tab>(parseTabQuery(route.query.tab) ?? 'discover')
 const serverUrl = ref('http://127.0.0.1:8081')
+const discoveredCatalog = ref<string | null>(null)
 const copiedKey = ref<string | null>(null)
 const pbidsProtocol = ref<'postgresql' | 'flightsql'>('flightsql')
 const pqAuthNotes = buildPowerQueryMAuthNotes()
 const activeCubeSample = ref<{ cube: string; measure: string; dimLevel: string } | null>(null)
+
+const activeCatalog = computed(() =>
+  resolveBiCatalogName({
+    discoveredCatalog: discoveredCatalog.value,
+    connectionCatalog: connStore.activeConnection?.options?.catalog,
+    connectionDatabase: connStore.activeConnection?.database,
+  }),
+)
 
 // The graph follows whichever schema file is active in the store, so the
 // canvas and the Schema Studio editor never disagree about what is loaded.
@@ -84,7 +99,7 @@ const mcpClaudeConfig = computed(() =>
   ),
 )
 
-const pgWireUri = computed(() => `postgresql://rolap@${serverHost.value}:5433/FoodMart`)
+const pgWireUri = computed(() => `postgresql://rolap@${serverHost.value}:5433/${activeCatalog.value}`)
 
 const pgWireEnvCmd = computed(() => {
   const sample = activeCubeSample.value
@@ -113,6 +128,7 @@ ROLAP_FLIGHT_BIND=127.0.0.1:8815 ROLAP_XMLA_TABULAR=true rolap-server run`
 const tabs: Array<{ id: Tab; label: string; icon: typeof Server }> = [
   { id: 'discover', label: 'Discover', icon: Server },
   { id: 'explorer', label: 'XMLA Explorer', icon: FolderTree },
+  { id: 'endpoint', label: 'Tabular Endpoint', icon: SlidersHorizontal },
   { id: 'schema', label: 'Schema', icon: FileCode },
   { id: 'graph', label: 'Cube Graph', icon: Network },
   { id: 'flight', label: 'Flight Latency', icon: Activity },
@@ -139,12 +155,21 @@ function syncBreadcrumbs() {
   ])
 }
 
+function setActiveTab(next: Tab) {
+  tab.value = next
+  if (parseTabQuery(route.query.tab) !== next) {
+    void router.replace({ query: { ...route.query, tab: next } })
+  }
+}
+
 watch(
   () => route.query.tab,
   (next) => {
     const parsed = parseTabQuery(next)
     if (parsed && parsed !== tab.value) {
       tab.value = parsed
+    } else if (next === undefined && tab.value !== 'discover') {
+      tab.value = 'discover'
     }
   },
 )
@@ -198,11 +223,12 @@ function triggerFileDownload(data: string, mime: string, filename: string) {
 
 function downloadXmlaOdc() {
   const cube = activeCubeSample.value?.cube || 'Sales'
+  const catalog = activeCatalog.value
   const odc = buildOdcDocument({
     serverUrl: serverUrl.value,
-    catalog: 'FoodMart',
+    catalog,
     cube,
-    title: `FoodMart - ${cube}`,
+    title: `${catalog} - ${cube}`,
   })
   triggerFileDownload(odc, 'text/x-ms-odc', `${cube.toLowerCase()}.odc`)
   emitWorkspaceEvent('pivot:exported', { cube, format: 'odc' }, { source: 'xmla' })
@@ -210,25 +236,31 @@ function downloadXmlaOdc() {
 
 function downloadXmlaPbids() {
   const cube = activeCubeSample.value?.cube || 'Sales'
+  const catalog = activeCatalog.value
   const protocol = pbidsProtocol.value
   const pbids = buildPbidsDocument({
     host: serverHost.value,
     port: protocol === 'flightsql' ? 8815 : 5433,
-    catalog: 'FoodMart',
+    catalog,
     mode: 'DirectQuery',
     protocol,
   })
   const suffix = protocol === 'flightsql' ? 'flightsql' : 'pgwire'
-  triggerFileDownload(pbids, 'application/json;charset=utf-8', `foodmart-${suffix}.pbids`)
+  triggerFileDownload(
+    pbids,
+    'application/json;charset=utf-8',
+    `${catalog.toLowerCase()}-${suffix}.pbids`,
+  )
   emitWorkspaceEvent('pivot:exported', { cube, format: 'pbids' }, { source: 'xmla' })
 }
 
 function downloadXmlaPq() {
   const cube = activeCubeSample.value?.cube || 'Sales'
+  const catalog = activeCatalog.value
   const measure = activeCubeSample.value?.measure || 'Unit Sales'
   const pq = buildPowerQueryMDocument({
     serverUrl: serverUrl.value,
-    catalog: 'FoodMart',
+    catalog,
     cube,
     values: [measure],
   })
@@ -271,6 +303,7 @@ watch(
 )
 
 onMounted(async () => {
+  await connStore.ensureLoaded().catch(() => {})
   if (store.files.length === 0) {
     try {
       await store.loadFiles()
@@ -279,9 +312,15 @@ onMounted(async () => {
     }
   }
   try {
-    const settings = await invoke<{ url?: string }>('get_server_settings')
+    const [settings, info] = await Promise.all([
+      invoke<{ url?: string }>('get_server_settings').catch(() => null),
+      invoke<{ catalogs?: string[] }>('get_server_info').catch(() => null),
+    ])
     if (settings?.url && settings.url.trim()) {
       serverUrl.value = settings.url.trim()
+    }
+    if (Array.isArray(info?.catalogs) && info.catalogs[0]?.trim()) {
+      discoveredCatalog.value = info.catalogs[0].trim()
     }
   } catch {
     // Keep loopback default when server settings are unset.
@@ -315,7 +354,7 @@ onMounted(async () => {
         :class="tab === t.id
           ? 'border-primary text-foreground'
           : 'border-transparent text-muted-foreground hover:text-foreground'"
-        @click="tab = t.id"
+        @click="setActiveTab(t.id)"
       >
         <component :is="t.icon" class="h-4 w-4" />
         {{ t.label }}
@@ -354,6 +393,13 @@ onMounted(async () => {
     <FlightStreamDiagnosticsPanel
       v-else-if="tab === 'flight'"
       :active-cube-sample="activeCubeSample"
+    />
+
+    <TabularEndpointConfigPanel
+      v-else-if="tab === 'endpoint'"
+      :active-cube-sample="activeCubeSample"
+      @open-explorer="setActiveTab('explorer')"
+      @endpoint-updated="({ serverUrl: nextUrl, catalog }) => { serverUrl = nextUrl; if (catalog) discoveredCatalog = catalog }"
     />
 
     <div v-else class="grid gap-4 lg:grid-cols-2">
@@ -441,8 +487,18 @@ onMounted(async () => {
               variant="outline"
               size="sm"
               class="h-7 gap-1.5 px-2 text-xs"
+              data-testid="open-tabular-endpoint-from-connections"
+              @click="setActiveTab('endpoint')"
+            >
+              <SlidersHorizontal class="h-3.5 w-3.5 text-primary" />
+              Configure Endpoint
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              class="h-7 gap-1.5 px-2 text-xs"
               data-testid="open-flight-diagnostics-from-connections"
-              @click="tab = 'flight'"
+              @click="setActiveTab('flight')"
             >
               <Activity class="h-3.5 w-3.5 text-primary" />
               Flight Latency
@@ -480,7 +536,8 @@ onMounted(async () => {
           <div>
             <h2 class="text-sm font-semibold">BI Client Onboarding Downloads (.odc · .pbids · .pq)</h2>
             <p class="text-xs text-muted-foreground">
-              Zero-secret connection files bound to <code class="font-mono">{{ serverUrl }}</code> and cube
+              Zero-secret connection files bound to <code class="font-mono">{{ serverUrl }}</code>, catalog
+              <code class="font-mono">{{ activeCatalog }}</code>, and cube
               <code class="font-mono">{{ activeCubeSample?.cube || 'Sales' }}</code>.
             </p>
           </div>

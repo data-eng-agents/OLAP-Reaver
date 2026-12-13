@@ -113,6 +113,18 @@ rolap cube validate \
 
 ### Implemented control commands
 
+- `rolap init [--dir <path>] [--force] [--output text|json]`
+- `rolap start [--config <file>] [--bind <addr:port>] [--background]`
+- `rolap stop [--pid-file <path>]`
+- `rolap status [--server <url>] [--token <token>] [--output text|json]`
+- `rolap migrate [--db-path <file>] [--output text|json]`
+- `rolap datasource add --name <name> --kind <kind> --endpoint <url> [--database ...] [--username ...] [--password-ref env:...|keychain:...] [--config rolap.toml]`
+- `rolap datasource list [--config rolap.toml] [--server <url>] [--token <token>] [--output text|json]`
+- `rolap datasource test [--name <name>] [--config rolap.toml] [--server <url>] [--token <token>] [--output text|json]`
+- `rolap license activate <key> [--licensed-to ...] [--seats ...] [--output text|json]`
+- `rolap license request [--org ...] [--output-file ...]`
+- `rolap license import <file> [--licensed-to ...] [--output text|json]`
+- `rolap license status [--server <url>] [--token <token>] [--output text|json]`
 - `rolap cube list [--schema <file|dir>] [--output text|json]`
 - `rolap cube show <name> [--schema <file|dir>] [--output text|json]`
 - `rolap cube validate [--schema ...] [--mdx-dir ...] [--dialect clickhouse|doris|starrocks|duckdb] [--server ...] [--token ...] [--fail-on-warning] [--output text|json]`

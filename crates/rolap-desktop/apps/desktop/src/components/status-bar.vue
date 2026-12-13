@@ -1,11 +1,26 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
 import { useQueryTabsStore } from '@/stores/queryTabs'
 import { useServerStatusStore, statusTone } from '@/stores/serverStatus'
 import { RefreshCw } from '@lucide/vue'
 
+const route = useRoute()
 const store = useQueryTabsStore()
 const serverStatus = useServerStatusStore()
+
+const contextModeLabel = computed<string | null>(() => {
+  if (route.path === '/query') {
+    return route.query.mode === 'pivot' ? 'PIVOT' : 'MDX'
+  }
+  if (route.path === '/xmla') {
+    return route.query.tab === 'flight' ? 'FLIGHT SQL' : 'XMLA'
+  }
+  if (route.path === '/schema' || route.path === '/cubes/new') {
+    return 'YAML'
+  }
+  return null
+})
 
 // One cached verdict per session: the status bar never polls, and it shows
 // what the shell already knows rather than an unchecked label.
@@ -93,8 +108,15 @@ const serverTitle = computed(() => {
     </div>
     <div class="flex items-center gap-2">
       <span class="tabular-nums">round trip {{ timing }}</span>
-      <span class="h-3 w-px bg-border" />
-      <span class="font-medium uppercase tracking-[0.08em] text-[9px]">MDX</span>
+      <template v-if="contextModeLabel">
+        <span class="h-3 w-px bg-border" />
+        <span
+          data-testid="status-bar-mode"
+          class="font-medium uppercase tracking-[0.08em] text-[9px]"
+        >
+          {{ contextModeLabel }}
+        </span>
+      </template>
     </div>
     <!-- Thin accent line: a visual "busy" cue that does not shift layout. -->
     <span

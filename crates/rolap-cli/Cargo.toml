@@ -19,9 +19,12 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml = { workspace = true }
 reqwest = { workspace = true }
+toml = "0.8"
 rolap-mdx = { path = "../rolap-mdx" }
 rolap-ir = { path = "../rolap-ir" }
 rolap-semantic = { path = "../rolap-semantic" }
 rolap-sql = { path = "../rolap-sql" }
 rolap-connector = { path = "../rolap-connector" }
 rolap-xmla = { path = "../rolap-xmla" }
+rolap-audit = { path = "../rolap-audit" }
+rolap-license = { path = "../rolap-license" }

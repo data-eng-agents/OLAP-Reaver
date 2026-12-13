@@ -106,6 +106,111 @@ export const CONNECTION_ENGINE_CATALOG: readonly ConnectionEngineGuide[] = [
       'Port is unused for embedded DuckDB.',
     ],
   },
+  {
+    type: 'postgres',
+    label: 'PostgreSQL / Redshift',
+    tagline: 'Standard ANSI SQL relational warehouse over external ADBC or Flight SQL proxy.',
+    whenToUse: 'Use for PostgreSQL 14+, Amazon Redshift, Greenplum, or Postgres-compatible analytical marts.',
+    defaultHost: '127.0.0.1',
+    defaultPort: 5432,
+    defaultUser: 'rolap_ro',
+    defaultDatabase: 'analytics',
+    defaultSchemaFile: 'schemas/examples/sales_cube.yaml',
+    hints: [
+      'Uses adbc_driver_postgresql by default (override under Advanced Options if using Flight SQL).',
+      'Always connect with a read-only analytical role.',
+    ],
+  },
+  {
+    type: 'snowflake',
+    label: 'Snowflake',
+    tagline: 'Cloud elastic data warehouse over Snowflake ADBC driver with key-pair or OAuth auth.',
+    whenToUse: 'Use when your curated star schemas live in Snowflake virtual warehouses.',
+    defaultHost: 'org-account.snowflakecomputing.com',
+    defaultPort: 443,
+    defaultUser: 'ROLAP_BI',
+    defaultDatabase: 'ANALYTICS',
+    defaultSchemaFile: 'schemas/examples/sales_cube.yaml',
+    hints: [
+      'Prefer key_pair or oauth_m2m auth referencing env:SNOWFLAKE_PRIVATE_KEY_PEM rather than plaintext YAML.',
+      'Set virtual warehouse name via adbc_snowflake_sql_warehouse under Advanced Options.',
+    ],
+  },
+  {
+    type: 'bigquery',
+    label: 'Google BigQuery',
+    tagline: 'Serverless petabyte-scale SQL warehouse over BigQuery Storage & ADBC driver.',
+    whenToUse: 'Use for BigQuery datasets using GCP Service Account credentials via env reference.',
+    defaultHost: 'bigquery.googleapis.com',
+    defaultPort: 443,
+    defaultUser: 'bigquery-sa',
+    defaultDatabase: 'my-gcp-project',
+    defaultSchemaFile: 'schemas/examples/sales_cube.yaml',
+    hints: [
+      'Set Database to your GCP project ID and reference GOOGLE_APPLICATION_CREDENTIALS via env:.',
+      'BigQuery dialect uses backtick quoting and FORMAT_DATE / EXTRACT semantics.',
+    ],
+  },
+  {
+    type: 'databricks',
+    label: 'Databricks SQL',
+    tagline: 'Lakehouse SQL Warehouses & Photon compute over Databricks ADBC or Flight SQL.',
+    whenToUse: 'Use when serving Unity Catalog Delta tables on Azure, AWS, or GCP Databricks.',
+    defaultHost: 'adb-0000000000000000.0.azuredatabricks.net',
+    defaultPort: 443,
+    defaultUser: 'token',
+    defaultDatabase: 'main',
+    defaultSchemaFile: 'schemas/examples/sales_cube.yaml',
+    hints: [
+      'Provide your SQL Warehouse http_path and store the PAT via env:DATABRICKS_TOKEN.',
+      'Databricks SQL dialect automatically handles TIMESTAMPADD and <=> null-safe joins.',
+    ],
+  },
+  {
+    type: 'trino',
+    label: 'Trino / Presto',
+    tagline: 'Federated distributed MPP SQL across Hive, Iceberg, Postgres, and S3 catalogs.',
+    whenToUse: 'Use when centralizing semantic models over an existing Trino or Presto coordinator.',
+    defaultHost: '127.0.0.1',
+    defaultPort: 8080,
+    defaultUser: 'trino_ro',
+    defaultDatabase: 'hive',
+    defaultSchemaFile: 'schemas/examples/sales_cube.yaml',
+    hints: [
+      'Supports both adbc_driver_trino and Arrow Flight SQL proxies (transport=flight_sql).',
+      'OAuth client secrets must be stored via env:TRINO_OAUTH_SECRET or OS Keychain.',
+    ],
+  },
+  {
+    type: 'flight_sql',
+    label: 'Arrow Flight SQL',
+    tagline: 'Zero-copy gRPC Arrow RecordBatch stream client for Flight SQL endpoints.',
+    whenToUse: 'Best when connecting directly to any native Apache Arrow Flight SQL server or gateway.',
+    defaultHost: '127.0.0.1',
+    defaultPort: 8815,
+    defaultUser: 'alice',
+    defaultDatabase: 'analytics',
+    defaultSchemaFile: 'schemas/examples/sales_cube.yaml',
+    hints: [
+      'Accepts grpc:// or grpc+tls:// endpoints and authenticates via Basic handshake -> Bearer token.',
+      'Choose the SQL dialect matching the remote Flight SQL target under Advanced Options.',
+    ],
+  },
+  {
+    type: 'adbc',
+    label: 'Custom External ADBC',
+    tagline: 'Dynamically load any third-party ADBC shared library (.so / .dll) by driver path.',
+    whenToUse: 'Use for custom internal SQL gateways or additional ADBC-compliant engines.',
+    defaultHost: '127.0.0.1',
+    defaultPort: 5432,
+    defaultUser: 'rolap',
+    defaultDatabase: 'analytics',
+    defaultSchemaFile: 'schemas/examples/sales_cube.yaml',
+    hints: [
+      'Specify adbc_driver (library name or full path) and target SQL dialect under Advanced Options.',
+      'Never store inline secret tokens in options — always use env:VAR_NAME or OS Keychain.',
+    ],
+  },
 ] as const
 
 export function buildDraftForEngine(
@@ -113,7 +218,17 @@ export function buildDraftForEngine(
   existingNames: string[] = [],
 ): ConnectionDraft {
   let base: ConnectionDraft
-  if (engineType === 'starrocks' || engineType === 'iceberg_rest') {
+  if (
+    engineType === 'starrocks' ||
+    engineType === 'iceberg_rest' ||
+    engineType === 'postgres' ||
+    engineType === 'snowflake' ||
+    engineType === 'bigquery' ||
+    engineType === 'databricks' ||
+    engineType === 'trino' ||
+    engineType === 'flight_sql' ||
+    engineType === 'adbc'
+  ) {
     base = templatePresetFor(engineType)
   } else {
     const guide =
@@ -183,6 +298,13 @@ export function validateConnectionDraft(
     const uri = (draft.options?.catalog_uri ?? '').trim()
     if (!uri) {
       errors.push('Iceberg REST connections require a Catalog URI (e.g. http://127.0.0.1:8181/api/catalog).')
+    }
+  }
+
+  if (draft.type === 'adbc') {
+    const drv = (draft.options?.adbc_driver ?? '').trim()
+    if (!drv) {
+      errors.push('Generic ADBC connections require an adbc_driver library name or file path.')
     }
   }
 
