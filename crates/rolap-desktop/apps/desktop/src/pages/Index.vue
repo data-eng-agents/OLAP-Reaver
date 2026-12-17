@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   Activity,
@@ -39,13 +39,26 @@ import {
   type StudioShortcutItem,
   type ValuePillar,
 } from '@/lib/landingCatalog'
+import { emitWorkspaceEvent } from '@/lib/events'
 import {
   buildLogCorrelationRoute,
+  mapActiveQueries,
   mapAuditSummary,
   mergeRecentQueries,
+  type ActiveQuery,
+  type ActiveQueryWire,
   type AuditSummarySnapshot,
   type AuditSummaryWire,
+  type CacheStatsWire,
 } from '@/lib/auditManager'
+import {
+  computeDashboardKpiCards,
+  loadDashboardKpiPrefs,
+  resetDashboardKpiPrefs,
+  saveDashboardKpiPrefs,
+  type DashboardKpiPrefs,
+} from '@/lib/dashboardKpis'
+import DashboardKpiBar from '@/components/dashboard/DashboardKpiBar.vue'
 
 interface ServerInfoResponse {
   version: string
@@ -96,13 +109,35 @@ const schemaStore = useSchemaStore()
 const serverInfo = ref<DashboardState | null>(null)
 const serverQueries = ref<QueryEntry[]>([])
 const auditSummary = ref<AuditSummarySnapshot | null>(null)
+const cacheStats = ref<CacheStatsWire | null>(null)
+const activeQueries = ref<ActiveQuery[]>([])
+const lastTelemetryAt = ref<string | null>(null)
+const kpiPrefs = ref<DashboardKpiPrefs>(loadDashboardKpiPrefs())
 const loading = ref(true)
 const showRecentQueries = ref(true)
+let telemetryTimer: ReturnType<typeof setInterval> | null = null
 
 const isDraggingYaml = ref(false)
 const importingYaml = ref(false)
 const dropFeedback = ref<{ tone: 'ok' | 'error'; message: string } | null>(null)
 const yamlFileInput = ref<HTMLInputElement | null>(null)
+
+const kpiCards = computed(() =>
+  computeDashboardKpiCards({
+    connected: Boolean(serverInfo.value?.connected),
+    isPreviewMode: !isTauriRuntime(),
+    cacheStats: cacheStats.value,
+    auditSummary: auditSummary.value,
+    activeQueries: activeQueries.value,
+    cubeCount: serverInfo.value?.cubes ?? 0,
+    databaseCount: serverInfo.value?.databases.length ?? 0,
+    prefs: kpiPrefs.value,
+  }),
+)
+
+const canManageQueries = computed(
+  () => Boolean(serverInfo.value?.capabilities.includes('queries.manage')),
+)
 
 const recentQueries = computed(() =>
   mergeRecentQueries(queryTabs.history, serverQueries.value, 6),
@@ -176,10 +211,42 @@ const fetchServerInfo = async () => {
       auditSummary.value = null
     }
 
+    if (capabilities.includes('cache.manage')) {
+      optionalFetches.push(
+        invoke<CacheStatsWire>('get_cache_stats')
+          .then((res) => {
+            cacheStats.value = res
+          })
+          .catch(() => {
+            cacheStats.value = null
+          }),
+      )
+    } else {
+      cacheStats.value = null
+    }
+
+    if (capabilities.includes('queries.manage')) {
+      optionalFetches.push(
+        invoke<{ active?: ActiveQueryWire[] | null }>('list_active_queries')
+          .then((res) => {
+            activeQueries.value = mapActiveQueries(res)
+          })
+          .catch(() => {
+            activeQueries.value = []
+          }),
+      )
+    } else {
+      activeQueries.value = []
+    }
+
     await Promise.all(optionalFetches)
+    lastTelemetryAt.value = new Date().toLocaleTimeString([], { hour12: false })
   } catch {
     serverQueries.value = []
     auditSummary.value = null
+    cacheStats.value = null
+    activeQueries.value = []
+    lastTelemetryAt.value = null
     serverInfo.value = {
       version: '—',
       backend: 'unknown',
@@ -192,6 +259,81 @@ const fetchServerInfo = async () => {
   } finally {
     loading.value = false
   }
+}
+
+const refreshLiveTelemetry = async () => {
+  const info = serverInfo.value
+  if (!info?.connected) return
+  const tasks: Promise<void>[] = []
+
+  if (info.capabilities.includes('logs.summary')) {
+    tasks.push(
+      invoke<AuditSummaryWire>('get_audit_summary')
+        .then((res) => {
+          auditSummary.value = mapAuditSummary(res)
+        })
+        .catch(() => {}),
+    )
+  }
+  if (info.capabilities.includes('cache.manage')) {
+    tasks.push(
+      invoke<CacheStatsWire>('get_cache_stats')
+        .then((res) => {
+          cacheStats.value = res
+        })
+        .catch(() => {}),
+    )
+  }
+  if (info.capabilities.includes('queries.manage')) {
+    tasks.push(
+      invoke<{ active?: ActiveQueryWire[] | null }>('list_active_queries')
+        .then((res) => {
+          activeQueries.value = mapActiveQueries(res)
+        })
+        .catch(() => {}),
+    )
+  }
+
+  await Promise.all(tasks)
+  lastTelemetryAt.value = new Date().toLocaleTimeString([], { hour12: false })
+}
+
+const handleUpdateKpiPrefs = (next: DashboardKpiPrefs) => {
+  const saved = saveDashboardKpiPrefs(next)
+  kpiPrefs.value = saved
+  emitWorkspaceEvent(
+    'workspace:state-changed',
+    { scope: 'dashboard-kpis', key: 'prefs-updated', next: saved },
+    { source: 'dashboard' },
+  )
+  if (saved.livePolling && serverInfo.value?.connected) {
+    void refreshLiveTelemetry()
+  }
+}
+
+const handleResetKpiPrefs = () => {
+  const defaults = resetDashboardKpiPrefs()
+  kpiPrefs.value = defaults
+  emitWorkspaceEvent(
+    'workspace:state-changed',
+    { scope: 'dashboard-kpis', key: 'prefs-reset', next: defaults },
+    { source: 'dashboard' },
+  )
+  toast.success('Reset telemetry KPI layout to defaults')
+}
+
+const handleCancelActiveQuery = async (requestId: string) => {
+  try {
+    await invoke('cancel_running_query', { requestId })
+    toast.success(`Requested cancellation for ${requestId.slice(0, 8)}`)
+    void refreshLiveTelemetry()
+  } catch (err: unknown) {
+    toast.error(err instanceof Error ? err.message : 'Failed to cancel active query')
+  }
+}
+
+const handleNavigateFromKpi = (routeTarget: { path: string; query?: Record<string, string> }) => {
+  void router.push(routeTarget)
 }
 
 const openQueryInConsole = (mdx: string, cube: string) => {
@@ -305,6 +447,19 @@ const firstLine = (text: string) => text.split('\n')[0] ?? ''
 onMounted(() => {
   void fetchServerInfo()
   syncBreadcrumbs()
+  telemetryTimer = setInterval(() => {
+    if (!kpiPrefs.value.livePolling) return
+    if (!serverInfo.value?.connected) return
+    if (typeof document !== 'undefined' && document.hidden) return
+    void refreshLiveTelemetry()
+  }, 5_000)
+})
+
+onUnmounted(() => {
+  if (telemetryTimer !== null) {
+    clearInterval(telemetryTimer)
+    telemetryTimer = null
+  }
 })
 
 const { setBreadcrumbs } = useBreadcrumbs()
@@ -326,6 +481,22 @@ watch(() => serverInfo.value, syncBreadcrumbs, { deep: true })
 
 <template>
   <div class="flex min-h-full w-full flex-col gap-5">
+    <!-- Top Customizable Real-Time OLAP KPI Telemetry Bar -->
+    <DashboardKpiBar
+      :cards="kpiCards"
+      :prefs="kpiPrefs"
+      :connected="Boolean(serverInfo?.connected)"
+      :loading="loading"
+      :last-updated-at="lastTelemetryAt"
+      :active-queries="activeQueries"
+      :can-manage-queries="canManageQueries"
+      @update:prefs="handleUpdateKpiPrefs"
+      @refresh="fetchServerInfo"
+      @navigate="handleNavigateFromKpi"
+      @cancel-query="handleCancelActiveQuery"
+      @reset="handleResetKpiPrefs"
+    />
+
     <!-- Informative Workbench Hero (DataReaver-inspired two-column composition) -->
     <section
       data-testid="studio-landing-hero"

@@ -30,4 +30,5 @@ The custom Monarch tokenizer (`olap-mdx-light` and `olap-mdx-dark` WCAG AA theme
 
 - Execute queries with **`Ctrl+Enter`**; cancel long-running queries with **`Esc`** (invokes server cancellation via `cancel_running_query` + request-ID tracking).
 - Default grid renders cleanly with ARIA table roles and supports expanding beyond the initial 500-row cap (`Show all rows (virtualized)`).
+- Export the active (or filtered) query result set cleanly via the results toolbar **Export** dropdown into **CSV** (`.csv`), **JSON** (`.json`), or binary **Apache Parquet** (`.parquet`) alongside `Copy CSV` / `Copy JSON` clipboard shortcuts.
 - Tabs and saved queries sync into `OlapAssist.yaml` (`get_workspace` / `save_workspace`) and support portable `.olap-workspace.json` export/import.

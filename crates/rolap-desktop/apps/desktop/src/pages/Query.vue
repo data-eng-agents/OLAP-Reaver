@@ -11,6 +11,7 @@ import { invoke, isTauriRuntime } from '@/lib/tauri'
 import { emitWorkspaceEvent } from '@/lib/events'
 import { kindOf } from '@/lib/columnKinds'
 import { buildCsv } from '@/lib/csv'
+import { buildQueryExportPayload, type QueryExportFormat } from '@/lib/queryExport'
 import { formatSql } from '@/lib/sqlFormat'
 import { formatCell } from '@/lib/formatCell'
 import { computeColumnWidths } from '@/lib/computeColumnWidths'
@@ -72,6 +73,9 @@ const showExplain = ref(false)
 const explainLoading = ref(false)
 const explainData = ref<ExplainResult | null>(null)
 const showAllRows = ref(false)
+const exportMenuOpen = ref(false)
+const exportDropdownRef = ref<HTMLElement | null>(null)
+const exportTriggerRef = ref<HTMLButtonElement | null>(null)
 const workspaceFileInput = ref<HTMLInputElement | null>(null)
 
 const mdxErrorCount = computed(
@@ -684,6 +688,7 @@ watch(
     appliedFilters.value = []
     resultFilter.value = ''
     showAllRows.value = false
+    exportMenuOpen.value = false
   },
 )
 
@@ -732,17 +737,68 @@ const copyJson = async () => {
   }
 }
 
-const downloadCsv = () => {
+const RESULT_EXPORT_FORMATS: ReadonlyArray<{
+  format: QueryExportFormat
+  label: string
+  extension: string
+  description: string
+}> = [
+  {
+    format: 'csv',
+    label: 'CSV spreadsheet',
+    extension: '.csv',
+    description: 'Formula-safe comma-separated values',
+  },
+  {
+    format: 'json',
+    label: 'JSON records',
+    extension: '.json',
+    description: 'Typed array of column objects',
+  },
+  {
+    format: 'parquet',
+    label: 'Apache Parquet',
+    extension: '.parquet',
+    description: 'Columnar binary with typed schema',
+  },
+]
+
+const downloadResultsAs = (format: QueryExportFormat) => {
   const tab = activeTab.value
-  if (!tab?.result) return
-  const blob = new Blob([buildCsv(tab.result.columns, tab.result.rows)], { type: 'text/csv' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `query-result-${Date.now()}.csv`
-  a.click()
-  URL.revokeObjectURL(url)
-  toast.success('Downloaded CSV')
+  const res = tab?.result
+  if (!tab || !res) return
+  try {
+    const rows = filteredResultRows.value
+    const payload = buildQueryExportPayload(format, res.columns, rows, {
+      cubeName: tab.title,
+    })
+    const blob = new Blob([payload.data as BlobPart], { type: payload.mimeType })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = payload.filename
+    a.click()
+    URL.revokeObjectURL(url)
+    exportMenuOpen.value = false
+    emitWorkspaceEvent(
+      'pivot:exported',
+      {
+        cube: tab.title || 'query',
+        format,
+        rowCount: payload.rowCount,
+      },
+      { source: 'query' },
+    )
+    toast.success(`Downloaded ${payload.rowCount} row${payload.rowCount === 1 ? '' : 's'} as ${format.toUpperCase()}`)
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    emitWorkspaceEvent(
+      'app:error',
+      { context: `query:export-${format}`, message },
+      { source: 'query' },
+    )
+    toast.error(`Failed to export ${format.toUpperCase()}: ${message}`)
+  }
 }
 
 const clearHistory = () => {
@@ -1033,6 +1089,13 @@ const onKeydown = (e: KeyboardEvent) => {
     e.stopPropagation()
     gotoNextMdxDiagnostic()
   }
+  if (e.key === 'Escape' && exportMenuOpen.value) {
+    e.preventDefault()
+    e.stopPropagation()
+    exportMenuOpen.value = false
+    void nextTick(() => exportTriggerRef.value?.focus())
+    return
+  }
   if (
     e.key === 'Escape' &&
     consoleMode.value === 'console' &&
@@ -1048,8 +1111,17 @@ const onKeydown = (e: KeyboardEvent) => {
   }
 }
 
+const onWindowPointerDown = (e: PointerEvent) => {
+  if (!exportMenuOpen.value) return
+  const target = e.target as Node | null
+  if (target && !exportDropdownRef.value?.contains(target)) {
+    exportMenuOpen.value = false
+  }
+}
+
 onMounted(() => {
   window.addEventListener('keydown', onKeydown, true)
+  window.addEventListener('pointerdown', onWindowPointerDown)
   if (store.tabs.length === 0) {
     store.createTab(examples[0].mdx)
   } else if (!store.activeTabId && store.tabs.length > 0) {
@@ -1064,6 +1136,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeydown, true)
+  window.removeEventListener('pointerdown', onWindowPointerDown)
 })
 </script>
 
@@ -1528,14 +1601,52 @@ onUnmounted(() => {
             >
               <Copy class="h-3.5 w-3.5" />
             </button>
-            <button
-              @click="downloadCsv"
-              :disabled="!activeTab?.result"
-              class="rounded p-1 text-muted-foreground transition-colors hover:bg-accent disabled:opacity-50"
-              title="Download CSV"
-            >
-              <Download class="h-3.5 w-3.5" />
-            </button>
+            <div ref="exportDropdownRef" class="relative">
+              <button
+                ref="exportTriggerRef"
+                type="button"
+                @click="exportMenuOpen = !exportMenuOpen"
+                :disabled="!activeTab?.result || activeTab?.running"
+                :aria-expanded="exportMenuOpen"
+                aria-haspopup="menu"
+                data-testid="results-export-trigger"
+                class="inline-flex h-6 items-center gap-1 rounded border border-input bg-surface px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50"
+                title="Export query results (CSV, JSON, Parquet)"
+              >
+                <Download class="h-3 w-3" />
+                <span>Export</span>
+                <ChevronDown class="h-3 w-3 text-fg-tertiary" />
+              </button>
+              <div
+                v-if="exportMenuOpen && activeTab?.result"
+                role="menu"
+                aria-label="Export query results format"
+                data-testid="results-export-menu"
+                class="absolute right-0 top-7 z-30 w-60 rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-popover"
+              >
+                <button
+                  v-for="opt in RESULT_EXPORT_FORMATS"
+                  :key="opt.format"
+                  type="button"
+                  role="menuitem"
+                  :data-testid="`results-export-option-${opt.format}`"
+                  @click="downloadResultsAs(opt.format)"
+                  class="flex w-full items-start justify-between gap-2 rounded px-2 py-1.5 text-left transition-colors hover:bg-accent focus-visible:bg-accent"
+                >
+                  <div class="min-w-0">
+                    <span class="block text-xs font-medium text-foreground">{{ opt.label }}</span>
+                    <span class="block text-[10px] text-fg-tertiary">{{ opt.description }}</span>
+                  </div>
+                  <span class="shrink-0 font-mono text-[10px] text-fg-secondary">{{ opt.extension }}</span>
+                </button>
+                <div class="mt-1 flex items-center justify-between border-t border-border px-2 pt-1.5 pb-0.5 text-[10px] text-fg-tertiary tabular-nums">
+                  <span>Active scope</span>
+                  <span>
+                    {{ filteredResultRows.length }} row{{ filteredResultRows.length === 1 ? '' : 's' }}
+                  </span>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
         <div class="flex-1 overflow-auto">
@@ -1734,7 +1845,7 @@ onUnmounted(() => {
             data-testid="results-render-cap-banner"
           >
             <span v-if="truncatedRowCount > 0">
-              Showing first {{ RESULT_RENDER_LIMIT }} of {{ resultsWindow.totalRows }} rows — download CSV for the full result.
+              Showing first {{ RESULT_RENDER_LIMIT }} of {{ resultsWindow.totalRows }} rows — export CSV, JSON, or Parquet for the full result.
             </span>
             <span v-else class="tabular-nums">
               Showing all {{ resultsWindow.totalRows }} rows via virtual scroll.

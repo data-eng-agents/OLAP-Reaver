@@ -15,6 +15,14 @@ OLAP Reaver separates **operational logs** (`rolap_logging`, JSON lines) from **
    - `query_log`: All MDX, PG-wire, MCP, and HTTP semantic queries with compiled SQL, latency, row count, and principal.
    - `system_events`: Lifecycle, connection, schema, export, and security fault events.
 
+## Real-Time Dashboard Telemetry KPI Cards
+
+At the top of the workspace dashboard (`/`), the customizable **OLAP Telemetry** KPI bar polls `/cache/stats`, `/queries/active`, and `/logs/summary` on a 5-second interval (pauseable with **Live 5s / Paused** and automatically suppressed when offline or hidden) to surface:
+
+- **Cache Hit Ratio** (with L0 Schemas, L1 Members, L2 Plans, and L3 Results tier breakdown) and **L3 Result Cache** efficiency against a configurable target percentage.
+- **Active Queries** (in-flight request count, peak elapsed runtime, configurable warning threshold, and inline cancel actions when `queries.manage` is enabled).
+- **Avg Query Latency**, **Query Success Rate**, and **Semantic Footprint** — all reorderable, toggleable, and persisted locally (`olapreaver.dashboard_kpis.v1`).
+
 ## Viewing Logs Remotely
 
 Inside Desktop Studio's **Logs & Audit** (`/logs`), switch cleanly between `This machine` (local `app.log.*`) and the configured remote server (`GET /logs/app`, paged & filtered server-side with zero shared filesystems).
