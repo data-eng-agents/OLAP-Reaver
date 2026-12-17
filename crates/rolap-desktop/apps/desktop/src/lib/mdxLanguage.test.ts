@@ -8,13 +8,20 @@ import {
   buildContextualCompletionItems,
   buildSemanticCompletionItems,
   buildStarterMdxForCube,
+  computeMdxReplaceRange,
   escapeMdxBracket,
+  extractActiveCubeFromMdx,
+  extractWithDeclarations,
   formatCubeMdx,
   formatDimensionLevelMdx,
   formatMdx,
   formatMeasureMdx,
   getMdxHoverMarkdown,
+  getMdxSignatureHelp,
   parseServerMdxErrors,
+  registerMdxLanguage,
+  setMdxDiagnosticsForUri,
+  clearMdxDiagnosticsForUri,
   validateMdxSyntax,
   type CubeMeta,
 } from './mdxLanguage.ts'
@@ -324,5 +331,313 @@ test('validateMdxSyntax has zero false positives across the entire test-workspac
     }
   }
   assert.ok(checkedCount >= 15, `Expected at least 15 MDX corpus fixtures, checked ${checkedCount}`)
+})
+
+const SECOND_CUBE: CubeMeta = {
+  name: 'Warehouse',
+  datasource: 'clickhouse_prod',
+  fact_table: 'rolap_wh.fact_inventory',
+  measures: [
+    { name: 'Units Ordered', column: 'ordered_qty', aggregation: 'sum' },
+    { name: 'Warehouse Profit', column: 'wh_profit', aggregation: 'sum' },
+  ],
+  dimensions: [
+    {
+      name: 'Warehouse',
+      table: 'rolap_wh.dim_warehouse',
+      hierarchies: [
+        {
+          name: 'Warehouse',
+          levels: [{ name: 'Region', column: 'region' }],
+        },
+      ],
+    },
+  ],
+}
+
+test('computeMdxReplaceRange prevents duplicate brackets or dots for partial tokens', () => {
+  const measureLine = 'SELECT {[Measures].[Un'
+  const measureSpan = computeMdxReplaceRange(
+    measureLine,
+    measureLine.length - 1,
+    measureLine.length + 1,
+    '[Unit Sales]',
+  )
+  assert.equal(measureSpan.startColumn, measureLine.lastIndexOf('[') + 1)
+  assert.equal(measureSpan.endColumn, measureLine.length + 1)
+
+  const fromLine = 'FROM [Sal'
+  const fromSpan = computeMdxReplaceRange(
+    fromLine,
+    7,
+    fromLine.length + 1,
+    '[Sales]',
+  )
+  assert.equal(fromSpan.startColumn, fromLine.indexOf('[') + 1)
+
+  const dotPropLine = '[Product].[Brand].Mem'
+  const dotSpan = computeMdxReplaceRange(
+    dotPropLine,
+    dotPropLine.indexOf('Mem') + 1,
+    dotPropLine.length + 1,
+    '.Members',
+  )
+  assert.equal(dotSpan.startColumn, dotPropLine.lastIndexOf('.') + 1)
+})
+
+test('buildContextualCompletionItems supports multi-segment chains, FROM scoping, WITH symbols, and arg flags', () => {
+  const hierChain = buildContextualCompletionItems([SAMPLE_CUBE], '[Product].[CategoryTree].')
+  assert.ok(hierChain.some((i) => i.insertText === '[Category].Members'))
+  assert.ok(hierChain.some((i) => i.insertText === 'CurrentMember'))
+
+  const levelChain = buildContextualCompletionItems([SAMPLE_CUBE], '[Product].[Brand].')
+  assert.ok(levelChain.some((i) => i.insertText === 'Members'))
+  assert.ok(levelChain.some((i) => i.insertText === 'AllMembers'))
+  assert.ok(!levelChain.some((i) => i.insertText === '[Brand].Members'))
+
+  const multiLevelChain = buildContextualCompletionItems([SAMPLE_CUBE], '[OrderDate].[Calendar].[Year].')
+  assert.ok(multiLevelChain.some((i) => i.insertText === 'Members'))
+  assert.ok(multiLevelChain.some((i) => i.insertText === 'CurrentMember'))
+
+  const scopedMdx = [
+    'WITH',
+    '  MEMBER [Measures].[Custom Ratio] AS [Measures].[Units Ordered] / 2',
+    '  SET [TopRegions] AS {[Warehouse].[Region].Members}',
+    'SELECT {[Measures].',
+    'FROM [Warehouse]',
+  ].join('\n')
+  const activeCube = extractActiveCubeFromMdx(scopedMdx, [SAMPLE_CUBE, SECOND_CUBE])
+  assert.equal(activeCube?.name, 'Warehouse')
+  const withDecl = extractWithDeclarations(scopedMdx)
+  assert.deepEqual(withDecl, { measures: ['Custom Ratio'], sets: ['TopRegions'] })
+
+  const scopedMeasures = buildContextualCompletionItems(
+    [SAMPLE_CUBE, SECOND_CUBE],
+    'SELECT {[Measures].',
+    { fullText: scopedMdx },
+  )
+  assert.ok(scopedMeasures.some((i) => i.insertText === '[Custom Ratio]'))
+  assert.ok(scopedMeasures.some((i) => i.insertText === '[Units Ordered]'))
+  assert.ok(!scopedMeasures.some((i) => i.insertText === '[Unit Sales]'))
+
+  const generalScoped = buildContextualCompletionItems([SAMPLE_CUBE, SECOND_CUBE], 'SELECT ', {
+    fullText: scopedMdx,
+  })
+  assert.ok(generalScoped.some((i) => i.insertText === '[TopRegions]'))
+
+  const orderFlags = buildContextualCompletionItems(
+    [SAMPLE_CUBE],
+    'Order({[Product].[Brand].Members}, [Measures].[Unit Sales], ',
+  )
+  assert.deepEqual(
+    orderFlags.map((i) => i.label),
+    ['DESC', 'ASC', 'BDESC', 'BASC'],
+  )
+
+  const countFlags = buildContextualCompletionItems(
+    [SAMPLE_CUBE],
+    'Count({[Product].[Brand].Members}, ',
+  )
+  assert.deepEqual(
+    countFlags.map((i) => i.label),
+    ['INCLUDEEMPTY', 'EXCLUDEEMPTY'],
+  )
+
+  const drillItems = buildContextualCompletionItems([SAMPLE_CUBE], 'DRILLTHROUGH ')
+  assert.ok(drillItems.some((i) => i.label === 'MAXROWS'))
+
+  const withProps = buildContextualCompletionItems(
+    [SAMPLE_CUBE],
+    'WITH MEMBER [Measures].[X] AS 1, ',
+  )
+  assert.ok(withProps.some((i) => i.label === 'FORMAT_STRING'))
+})
+
+test('getMdxSignatureHelp tracks active MDX function and nested argument index', () => {
+  const sig0 = getMdxSignatureHelp('SELECT TopCount(')
+  assert.equal(sig0?.functionName, 'TopCount')
+  assert.equal(sig0?.activeParameter, 0)
+  assert.equal(sig0?.parameters.length, 3)
+
+  // Commas inside {[A], [B]} set literal must NOT increment function argument index
+  const sigSetComma = getMdxSignatureHelp('SELECT TopCount({[Product].[Brand].Members, [Time].[Year].Members}')
+  assert.equal(sigSetComma?.functionName, 'TopCount')
+  assert.equal(sigSetComma?.activeParameter, 0)
+
+  const sig2 = getMdxSignatureHelp('SELECT TopCount({[Product].[Brand].Members}, 10, ')
+  assert.equal(sig2?.functionName, 'TopCount')
+  assert.equal(sig2?.activeParameter, 2)
+
+  // Nested function resolves innermost active call
+  const nested = getMdxSignatureHelp('SELECT Filter(TopCount({[Product].[Brand].Members}, ')
+  assert.equal(nested?.functionName, 'TopCount')
+  assert.equal(nested?.activeParameter, 1)
+
+  // Ignore strings/brackets with commas or parens
+  const withBracketComma = getMdxSignatureHelp('SELECT IIf([Measures].[Unit, (Sales)] > 1, "yes, no", ')
+  assert.equal(withBracketComma?.functionName, 'IIf')
+  assert.equal(withBracketComma?.activeParameter, 2)
+})
+
+test('registerMdxLanguage configures Monarch grammar, themes, completion, and signature help providers', () => {
+  const themes: Record<string, { base: string; rules: Array<{ token: string; foreground?: string }> }> = {}
+  const captured: {
+    monarchDef: { tokenizer?: Record<string, unknown[]> } | null
+    completionProvider: {
+      triggerCharacters?: string[]
+      provideCompletionItems: (model: any, pos: any) => { suggestions: any[] }
+    } | null
+    signatureProvider: {
+      signatureHelpTriggerCharacters?: string[]
+      provideSignatureHelp: (model: any, pos: any) => { value: any } | null
+    } | null
+  } = {
+    monarchDef: null,
+    completionProvider: null,
+    signatureProvider: null,
+  }
+
+  const fakeMonaco = {
+    CompletionItemKind: undefined,
+    languages: {
+      CompletionItemKind: { Keyword: 17, Function: 1, Value: 13, Field: 3, Struct: 22 },
+      CompletionItemInsertTextRule: { InsertAsSnippet: 4 },
+      register() {},
+      setLanguageConfiguration() {},
+      setMonarchTokensProvider(_id: string, def: any) {
+        captured.monarchDef = def
+      },
+      registerCompletionItemProvider(_id: string, provider: any) {
+        captured.completionProvider = provider
+        return { dispose() {} }
+      },
+      registerSignatureHelpProvider(_id: string, provider: any) {
+        captured.signatureProvider = provider
+        return { dispose() {} }
+      },
+      registerHoverProvider() {
+        return { dispose() {} }
+      },
+      registerCodeActionProvider() {
+        return { dispose() {} }
+      },
+    },
+    editor: {
+      defineTheme(name: string, def: any) {
+        themes[name] = def
+      },
+    },
+  } as unknown as Parameters<typeof registerMdxLanguage>[0]
+
+  registerMdxLanguage(fakeMonaco, () => [SAMPLE_CUBE])
+
+  assert.ok(themes['olap-mdx-light']?.rules.some((r) => r.token === 'type.cube'))
+  assert.ok(themes['olap-mdx-dark']?.rules.some((r) => r.token === 'type.cube'))
+  assert.ok(themes['olap-mdx-light']?.rules.some((r) => r.token === 'variable.other.measure'))
+  assert.ok(Array.isArray(captured.monarchDef?.tokenizer?.root))
+  assert.ok(Array.isArray(captured.monarchDef?.tokenizer?.fromTarget))
+
+  const rootRules = captured.monarchDef!.tokenizer!.root as Array<[unknown, unknown]>
+  const bracketIdx = rootRules.findIndex((r) => String(r[0]).includes('\\[(?:'))
+  const fromIdx = rootRules.findIndex((r) => String(r[0]).includes('\\bFROM\\b'))
+  assert.ok(bracketIdx >= 0 && fromIdx > bracketIdx, 'Bracket rule must precede FROM rule so [From] stays an identifier')
+
+  assert.ok(captured.completionProvider?.triggerCharacters?.includes('['))
+  assert.ok(captured.completionProvider?.triggerCharacters?.includes('.'))
+  assert.ok(captured.signatureProvider?.signatureHelpTriggerCharacters?.includes('('))
+
+  const mockDoc = 'SELECT {[Measures].[Un'
+  const compResult = captured.completionProvider!.provideCompletionItems(
+    {
+      getLineContent: () => mockDoc,
+      getValue: () => `${mockDoc}]}\nFROM [Sales]`,
+      getValueInRange: () => mockDoc,
+      getWordUntilPosition: (p: { column: number }) => ({
+        word: 'Un',
+        startColumn: mockDoc.lastIndexOf('Un') + 1,
+        endColumn: p.column,
+      }),
+    },
+    { lineNumber: 1, column: mockDoc.length + 1 },
+  )
+  const unitItem = compResult.suggestions.find((s) => s.insertText === '[Unit Sales]')
+  assert.ok(unitItem)
+  assert.equal(unitItem.range.startColumn, mockDoc.lastIndexOf('[') + 1)
+
+  const sigDoc = 'SELECT TopCount({[Product].[Brand].Members}, 10, '
+  const sigResult = captured.signatureProvider!.provideSignatureHelp(
+    {
+      getValueInRange: () => sigDoc,
+    },
+    { lineNumber: 1, column: sigDoc.length + 1 },
+  )
+  assert.equal(sigResult?.value.activeParameter, 2)
+  assert.match(sigResult?.value.signatures[0].label, /^TopCount\(/)
+
+  // Diagnostics cache set + clear does not throw and keeps cleanup safe
+  setMdxDiagnosticsForUri('inmemory://query/tab-1.mdx', [])
+  clearMdxDiagnosticsForUri('inmemory://query/tab-1.mdx')
+  clearMdxDiagnosticsForUri('')
+
+  // Enhanced Monarch property highlighting + multi-part FROM [Catalog].[Cube] support
+  assert.ok(themes['olap-mdx-light']?.rules.some((r) => r.token === 'keyword.property'))
+  assert.ok(themes['olap-mdx-dark']?.rules.some((r) => r.token === 'keyword.property'))
+  const fromRules = captured.monarchDef!.tokenizer!.fromTarget as Array<[unknown, unknown]>
+  assert.ok(
+    fromRules.some((r) => String(r[0]).includes('(?=\\s*\\.)')),
+    'fromTarget should support catalog-prefixed [Catalog].[Cube] targets',
+  )
+})
+
+test('buildContextualCompletionItems covers CELL/DIMENSION PROPERTIES, axis transition, WHERE slicer, and root brackets', () => {
+  const cellProps = buildContextualCompletionItems(
+    [SAMPLE_CUBE],
+    'SELECT {[Measures].[Unit Sales]} ON COLUMNS FROM [Sales] CELL PROPERTIES ',
+  )
+  assert.ok(cellProps.some((i) => i.label === 'FORMATTED_VALUE'))
+  assert.ok(cellProps.some((i) => i.label === 'FORMAT_STRING'))
+
+  const dimProps = buildContextualCompletionItems(
+    [SAMPLE_CUBE],
+    'SELECT {[Product].[Brand].Members} DIMENSION PROPERTIES ',
+  )
+  assert.ok(dimProps.some((i) => i.label === 'MEMBER_CAPTION'))
+  assert.ok(dimProps.some((i) => i.label === 'PARENT_UNIQUE_NAME'))
+
+  const axisTransition = buildContextualCompletionItems(
+    [SAMPLE_CUBE],
+    'SELECT {[Measures].[Unit Sales]} ',
+  )
+  assert.equal(axisTransition[0]?.label, 'ON COLUMNS')
+  assert.ok(axisTransition.some((i) => i.label === 'ON ROWS'))
+  assert.ok(axisTransition.some((i) => i.label === 'DIMENSION PROPERTIES'))
+
+  const whereSlicer = buildContextualCompletionItems(
+    [SAMPLE_CUBE],
+    'SELECT {[Measures].[Unit Sales]} ON COLUMNS FROM [Sales] WHERE ',
+    { fullText: 'SELECT {[Measures].[Unit Sales]} ON COLUMNS FROM [Sales] WHERE ' },
+  )
+  assert.ok(whereSlicer.some((i) => i.insertText === '[Product].[Brand]'))
+  assert.ok(whereSlicer.some((i) => i.insertText === '[OrderDate].[Calendar].[Year]'))
+
+  const rootBrackets = buildContextualCompletionItems([SAMPLE_CUBE], 'SELECT {[')
+  assert.ok(rootBrackets.some((i) => i.insertText === '[Measures]'))
+  assert.ok(rootBrackets.some((i) => i.insertText === '[Product]'))
+  assert.ok(rootBrackets.some((i) => i.insertText === '[OrderDate]'))
+})
+
+test('getMdxHoverMarkdown resolves MDX functions, [Dimension], and [Dim].[Hierarchy] chains', () => {
+  const fnLine = 'SELECT {[Measures].[Unit Sales]} ON COLUMNS, TopCount({[Product].[Brand].Members}, 5) ON ROWS FROM [Sales]'
+  const fnHover = getMdxHoverMarkdown(fnLine, fnLine.indexOf('TopCount') + 2, [])
+  assert.ok(fnHover?.includes('TopCount(set, count [, measure])'))
+
+  const dimOnly = 'SELECT {[Product]} ON ROWS FROM [Sales]'
+  const dimHover = getMdxHoverMarkdown(dimOnly, dimOnly.indexOf('Product') + 2, [SAMPLE_CUBE])
+  assert.ok(dimHover?.includes('**Dimension:** `[Product]`'))
+  assert.ok(dimHover?.includes('CategoryTree'))
+
+  const hierLine = 'SELECT {[Product].[CategoryTree].[Category].Members} ON ROWS FROM [Sales]'
+  const hierHover = getMdxHoverMarkdown(hierLine, hierLine.indexOf('CategoryTree') + 2, [SAMPLE_CUBE])
+  assert.ok(hierHover?.includes('**Hierarchy:** `[Product].[CategoryTree]`'))
 })
 

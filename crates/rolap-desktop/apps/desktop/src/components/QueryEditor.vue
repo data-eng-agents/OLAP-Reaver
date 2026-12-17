@@ -2,6 +2,7 @@
 import { ref, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { monaco } from '@/monaco'
 import {
+  clearMdxDiagnosticsForUri,
   formatMdx,
   parseServerMdxErrors,
   registerMdxLanguage,
@@ -279,6 +280,31 @@ const gotoNextDiagnostic = (items: MdxDiagnostic[]) => {
   revealLine(next.startLine, next.startCol)
 }
 
+const triggerAutocomplete = () => {
+  if (!editor) return
+  editor.focus()
+  ;(editor as unknown as { trigger?: (src: string, id: string, payload?: unknown) => void }).trigger?.(
+    'keyboard',
+    'editor.action.triggerSuggest',
+    {},
+  )
+}
+
+const disposeModel = (key?: string) => {
+  const resolvedKey = modelKeyFor(key)
+  const target = models.get(resolvedKey)
+  if (!target) return
+  const uriStr = target.uri?.toString?.() ?? ''
+  if (uriStr) clearMdxDiagnosticsForUri(uriStr)
+  models.delete(resolvedKey)
+  if (editor?.getModel() === target) {
+    editor.setModel(null)
+  }
+  if (!target.isDisposed()) {
+    target.dispose()
+  }
+}
+
 defineExpose({
   revealLine,
   insertSnippet,
@@ -286,6 +312,8 @@ defineExpose({
   formatMdxDocument,
   applyQuickFix,
   gotoNextDiagnostic,
+  triggerAutocomplete,
+  disposeModel,
 })
 
 onMounted(async () => {
@@ -311,6 +339,20 @@ onMounted(async () => {
     guides: { bracketPairs: true },
     renderValidationDecorations: 'on',
     hover: { enabled: 'on' },
+    quickSuggestions: { other: true, comments: false, strings: false },
+    suggestOnTriggerCharacters: true,
+    tabCompletion: 'on',
+    wordBasedSuggestions: 'off',
+    snippetSuggestions: 'inline',
+    autoClosingBrackets: 'always',
+    parameterHints: { enabled: true },
+    suggest: {
+      showKeywords: true,
+      showFunctions: true,
+      showFields: true,
+      showStructs: true,
+      showValues: true,
+    },
   })
 
   editor.onDidChangeModelContent(() => {
@@ -342,8 +384,14 @@ onUnmounted(() => {
   const attached = editor?.getModel() ?? null
   editor?.setModel(null)
   editor?.dispose()
-  if (attached && !attached.isDisposed()) attached.dispose()
+  if (attached) {
+    const uriStr = attached.uri?.toString?.() ?? ''
+    if (uriStr) clearMdxDiagnosticsForUri(uriStr)
+    if (!attached.isDisposed()) attached.dispose()
+  }
   for (const m of models.values()) {
+    const uriStr = m.uri?.toString?.() ?? ''
+    if (uriStr) clearMdxDiagnosticsForUri(uriStr)
     if (!m.isDisposed()) m.dispose()
   }
   models.clear()
@@ -387,6 +435,19 @@ watch(
   () => themeStore.mode,
   () => {
     if (editor) monaco.editor.setTheme(currentTheme())
+  },
+)
+
+watch(
+  () => props.language,
+  () => {
+    if (!editor) return
+    const active = editor.getModel()
+    if (active) {
+      monaco.editor?.setModelLanguage?.(active, languageId())
+    }
+    monaco.editor.setTheme(currentTheme())
+    runMdxDiagnostics(true)
   },
 )
 </script>

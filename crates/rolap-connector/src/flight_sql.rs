@@ -30,16 +30,25 @@ pub fn normalize_flight_endpoint(raw: &str) -> Result<String, Error> {
             "FlightSqlClientConnector: endpoint must not be empty".to_string(),
         ));
     }
-    if let Some(rest) = trimmed.strip_prefix("grpc+tls://") {
-        return Ok(format!("https://{rest}"));
+    let normalized = if let Some(rest) = trimmed.strip_prefix("grpc+tls://") {
+        format!("https://{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix("grpc://") {
+        format!("http://{rest}")
+    } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    };
+
+    if let Some((_, rest)) = normalized.split_once("://") {
+        let authority = rest.split('/').next().unwrap_or("");
+        if authority.contains('@') {
+            return Err(Error::Connection(
+                "FlightSqlClientConnector: do not embed username or password directly in endpoint URI".to_string(),
+            ));
+        }
     }
-    if let Some(rest) = trimmed.strip_prefix("grpc://") {
-        return Ok(format!("http://{rest}"));
-    }
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        return Ok(trimmed.to_string());
-    }
-    Ok(format!("http://{trimmed}"))
+    Ok(normalized)
 }
 
 /// Arrow Flight SQL client implementing [`DatabaseConnector`].
@@ -228,6 +237,7 @@ mod tests {
             "https://warehouse.cloud:443"
         );
         assert!(FlightSqlClientConnector::connect("", "u", "p", "db").is_err());
+        assert!(FlightSqlClientConnector::connect("http://user:secret@127.0.0.1:8815", "", "", "db").is_err());
     }
 
     #[tokio::test]

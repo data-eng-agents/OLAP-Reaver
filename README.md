@@ -352,6 +352,9 @@ Use [`scripts/test-excel-compat.ps1`](test-workspace/README.md#diagnostics-xmla-
 | `scripts/gen-dev-cert.ps1` | root | Self-signed `cert.pem`/`key.pem` with the SANs a client verifies (`localhost`, `127.0.0.1`, `::1`, plus `-Dns`/`-Ip`). Needed to run `rolap-server` on a non-loopback bind, or to try the TLS path locally — ADR-0013 makes cleartext off loopback a startup refusal. For development and pinning only; a real deployment uses a CA. |
 | `scripts/release-bundle.sh` | root | POSIX release packager producing checksummed server binaries (`rolap-server`, `rolap`, `rolap-mcp-stdio`), standalone dashboard web SPA tarballs, and optional Tauri bundles (`dist/release/`). |
 | `scripts/release-bundle.ps1` | root | Windows MSVC release packager producing server/CLI/MCP + Power BI `.mez` zip bundles, standalone web SPA zip, and optional MSI/NSIS installers (`dist/release/`). |
+| `scripts/build-docs.ps1` | root | Builds the unified HTML documentation portal (`mdbook build docs` + workspace `cargo doc` via `scripts/cargo.ps1` mounted at `target/book/api/`). |
+| `scripts/build-docs.sh` | root | POSIX equivalent of `scripts/build-docs.ps1` building `target/book/` + `target/book/api/`. |
+| `scripts/check-docs.mjs` | root | Fast Node structural verifier validating `docs/book.toml`, `docs/src/SUMMARY.md`, and all chapter relative links. |
 | `packaging/install-windows-service.ps1` | packaging | Register `rolap-server` as a real Windows service (elevated): `sc.exe create` pointing at the `service` subcommand, recovery flags that restart on failure, and the two credentials written to the service's own `Environment` registry value instead of a file. Runs `check-config` first so a bad config never becomes a service that starts and then dies. `-Uninstall` reverses it. |
 | `packaging/rolap-server.service` | packaging | Hardened systemd unit (`User=rolap`, `NoNewPrivileges`, `ProtectSystem=strict`, `ReadWritePaths=` for data + logs, `ExecStartPre=... check-config`). Its directives are asserted by `rolap-server`'s test suite, because a wrong unit file is invisible until the server is down. |
 | `packaging/rolap.toml.example` | packaging | The documented non-secret server config; parsed by a test so it cannot drift out of schema. Credentials stay in an environment file. |
@@ -410,13 +413,17 @@ docker compose -f test-workspace/docker-compose.test.yml up -d
 cargo test --workspace --exclude rolap-server --exclude rolap-audit
 ```
 
-### Documentation
+### Documentation (`mdBook` + `rustdoc`)
 
-```bash
-# Generate docs (requires MSVC on Windows)
-cmd /c "`"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvarsall.bat`" x64 >nul 2>&1 && set CC=cl && set CXX=cl && cargo doc --workspace --no-deps"
+```powershell
+# Verify mdBook table of contents & relative markdown links (no Rust needed)
+node scripts/check-docs.mjs
 
-# Open target/doc/rolap/index.html
+# Build full searchable mdBook manual + workspace rustdoc API reference (target/book/ & target/book/api/)
+powershell -ExecutionPolicy Bypass -File scripts/build-docs.ps1
+
+# POSIX / Linux / macOS:
+./scripts/build-docs.sh
 ```
 
 ## Project Layout

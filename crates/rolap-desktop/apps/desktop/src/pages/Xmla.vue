@@ -9,6 +9,7 @@ import CubeGraphPanel from '@/components/xmla/CubeGraphPanel.vue'
 import XmlaExplorer from '@/components/xmla/XmlaExplorer.vue'
 import FlightStreamDiagnosticsPanel from '@/components/xmla/FlightStreamDiagnosticsPanel.vue'
 import TabularEndpointConfigPanel from '@/components/xmla/TabularEndpointConfigPanel.vue'
+import XmlaEndpointsManagerPanel from '@/components/xmla/XmlaEndpointsManagerPanel.vue'
 import { useSchemaStore } from '@/stores/schema'
 import { useConnectionsStore } from '@/stores/connections'
 import { useBreadcrumbs } from '@/composables/useBreadcrumbs'
@@ -22,7 +23,7 @@ import {
   resolveBiCatalogName,
 } from '@/lib/pivotMatrix'
 
-type Tab = 'discover' | 'explorer' | 'schema' | 'graph' | 'connections' | 'flight' | 'endpoint'
+type Tab = 'discover' | 'explorer' | 'schema' | 'graph' | 'connections' | 'flight' | 'endpoint' | 'endpoints'
 
 const route = useRoute()
 const router = useRouter()
@@ -39,7 +40,8 @@ function parseTabQuery(raw: unknown): Tab | null {
     normalized === 'graph' ||
     normalized === 'connections' ||
     normalized === 'flight' ||
-    normalized === 'endpoint'
+    normalized === 'endpoint' ||
+    normalized === 'endpoints'
   ) {
     return normalized
   }
@@ -129,6 +131,7 @@ const tabs: Array<{ id: Tab; label: string; icon: typeof Server }> = [
   { id: 'discover', label: 'Discover', icon: Server },
   { id: 'explorer', label: 'XMLA Explorer', icon: FolderTree },
   { id: 'endpoint', label: 'Tabular Endpoint', icon: SlidersHorizontal },
+  { id: 'endpoints', label: 'Endpoints & Strings', icon: Database },
   { id: 'schema', label: 'Schema', icon: FileCode },
   { id: 'graph', label: 'Cube Graph', icon: Network },
   { id: 'flight', label: 'Flight Latency', icon: Activity },
@@ -399,6 +402,12 @@ onMounted(async () => {
       v-else-if="tab === 'endpoint'"
       :active-cube-sample="activeCubeSample"
       @open-explorer="setActiveTab('explorer')"
+      @endpoint-updated="({ serverUrl: nextUrl, catalog }) => { serverUrl = nextUrl; if (catalog) discoveredCatalog = catalog }"
+    />
+
+    <XmlaEndpointsManagerPanel
+      v-else-if="tab === 'endpoints'"
+      :active-cube-sample="activeCubeSample"
       @endpoint-updated="({ serverUrl: nextUrl, catalog }) => { serverUrl = nextUrl; if (catalog) discoveredCatalog = catalog }"
     />
 

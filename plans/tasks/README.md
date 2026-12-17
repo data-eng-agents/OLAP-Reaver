@@ -70,3 +70,7 @@ What user problem or architectural requirement this solves.
 | `T-CLI-SCOPE-01` | [`T-CLI-SCOPE-01-cli-subcommands.md`](T-CLI-SCOPE-01-cli-subcommands.md) | `[~]` |
 | `T-ADB-MULTI-ENGINE-01` | [`T-ADB-MULTI-ENGINE-01-universal-connectors.md`](T-ADB-MULTI-ENGINE-01-universal-connectors.md) | `[~]` |
 | `T-MDX-LINT-01` | [`T-MDX-LINT-01-advanced-mdx-diagnostics.md`](T-MDX-LINT-01-advanced-mdx-diagnostics.md) | `[~]` |
+| `T-MDX-COMPLETION-01` | [`T-MDX-COMPLETION-01-autocomplete-highlighting.md`](T-MDX-COMPLETION-01-autocomplete-highlighting.md) | `[~]` |
+| `T-XMLA-TREE-01` | [`T-XMLA-TREE-01-explorer-tree-view.md`](T-XMLA-TREE-01-explorer-tree-view.md) | `[~]` |
+| `T-XMLA-ENDPOINTS-MGR-01` | [`T-XMLA-ENDPOINTS-MGR-01-endpoint-manager-tab.md`](T-XMLA-ENDPOINTS-MGR-01-endpoint-manager-tab.md) | `[~]` |
+| `T-DOCS-MDBOOK-01` | [`T-DOCS-MDBOOK-01-rust-doc-generator.md`](T-DOCS-MDBOOK-01-rust-doc-generator.md) | `[~]` |

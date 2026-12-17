@@ -159,9 +159,18 @@ impl AdbcExternalConnector {
             password,
             database,
         )?;
-        if config.driver.trim().is_empty() {
+        if config.driver.trim().is_empty() || config.driver.contains('\0') {
             return Err(Error::Connection(
-                "AdbcExternalConnector: ADBC driver name or path must not be empty".to_string(),
+                "AdbcExternalConnector: ADBC driver name or path is invalid".to_string(),
+            ));
+        }
+        if config
+            .entrypoint
+            .as_deref()
+            .is_some_and(|e| e.contains('\0'))
+        {
+            return Err(Error::Connection(
+                "AdbcExternalConnector: ADBC entrypoint must not contain null bytes".to_string(),
             ));
         }
         let caps = capabilities_for_dialect(&config.dialect_id);
@@ -228,10 +237,15 @@ impl AdbcExternalConnector {
         }
         for (k, v) in &config.options {
             let trimmed_k = k.trim();
+            let lower_k = trimmed_k.to_ascii_lowercase();
             if trimmed_k.is_empty()
-                || trimmed_k == "adbc_driver"
-                || trimmed_k == "adbc_entrypoint"
-                || trimmed_k == "transport"
+                || lower_k == "adbc_driver"
+                || lower_k == "adbc_entrypoint"
+                || lower_k == "transport"
+                || lower_k == "uri"
+                || lower_k == "username"
+                || lower_k == "password"
+                || lower_k == "adbc.database"
             {
                 continue;
             }
@@ -349,7 +363,14 @@ mod tests {
             dialect_id: "postgres".to_string(),
             options: BTreeMap::new(),
         };
-        assert!(AdbcExternalConnector::connect("  ", "", "", "", valid_drv).is_err());
+        assert!(AdbcExternalConnector::connect("  ", "", "", "", valid_drv.clone()).is_err());
+
+        let null_drv = AdbcExternalConfig {
+            driver: "adbc\0bad".to_string(),
+            ..valid_drv
+        };
+        assert!(AdbcExternalConnector::connect("postgresql://localhost/db", "", "", "", null_drv)
+            .is_err());
     }
 
     #[test]

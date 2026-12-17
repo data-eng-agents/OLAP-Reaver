@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRoute, useRouter, RouterLink } from 'vue-router'
 import { Play, Square, Plus, X, Copy, Download, Upload, Trash2, CheckCircle2, XCircle, Loader2, Save, Pin, ChevronUp, ChevronDown, Hash, Type, Calendar, ToggleLeft, List, Binary, CircleHelp, PanelLeft, Table2, Code2, Sparkles, Wand2, AlertTriangle, Braces, Files, Search, SlidersHorizontal, Layers } from '@lucide/vue'
 import { createColumnHelper, getCoreRowModel, useVueTable } from '@tanstack/vue-table'
@@ -418,6 +418,9 @@ const newTab = () => {
 
 const closeTab = (id: string) => {
   store.closeTab(id)
+  nextTick(() => {
+    editorRef.value?.disposeModel(id)
+  })
 }
 
 const duplicateTab = (tab: QueryTab) => {
@@ -1439,7 +1442,7 @@ onUnmounted(() => {
             </template>
             <span v-else class="inline-flex items-center gap-1.5 text-fg-tertiary">
               <CheckCircle2 class="h-3 w-3 text-success" />
-              MDX syntax valid · Ctrl+Enter Run · Ctrl+Shift+F Format
+              MDX syntax valid · Ctrl+Space Suggest · Ctrl+Enter Run · Ctrl+Shift+F Format
             </span>
           </div>
           <span class="shrink-0 font-mono text-[11px] tabular-nums text-fg-tertiary">

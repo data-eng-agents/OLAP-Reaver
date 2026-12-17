@@ -445,6 +445,19 @@ must pass Stage 1 before Vue implementation.
   query. All new BI/agent entry points — `rolap-mcp` (`/mcp`) and `rolap-pgwire`
   (PostgreSQL wire SQL) — **must** translate through `rolap-ir` + `rolap-governor`
   so `ADR-0001` RLS and cardinality limits hold unconditionally (ADR-0024).
+- **Mandatory Documentation Maintenance (`mdBook` + `rustdoc`):** Whenever
+  you add, update, or deprecate a user-facing feature, CLI subcommand,
+  configuration option, XMLA capability, connector/SQL dialect, or Rust public
+  crate API, you **must** update the documentation in the **same change**:
+  1. Update the relevant chapter(s) under `docs/src/` (and register any new
+     pages cleanly in `docs/src/SUMMARY.md` following the standard menu
+     hierarchy: *Getting Started*, *User Guide*, *Operations & Governance*,
+     *Reference*, *Development*).
+  2. Update crate/module/function doc comments (`//!` and `///`) so generated
+     `rustdoc` output stays accurate with zero warnings.
+  3. Validate link & menu integrity via `node scripts/check-docs.mjs` (and run
+     `scripts/build-docs.ps1` / `scripts/build-docs.sh` when touching docs or
+     Rust doc comments on a Rust/`mdbook` host).
 - **Central Event Dispatcher contract (`EventDispatcher` + `eventDispatcher.ts`, ADR-0022):**
   Operational `tracing` logs, query execution logs (`query_log`), and domain
   `SystemEvent` records flow through the single non-blocking `EventDispatcher`
@@ -927,6 +940,8 @@ MSVC environment for crates that compile C, cargo `-j 2` to avoid an OOM on
 | Run the CLI | `cargo run -p rolap-cli -- <subcommand>` |
 | Type-check frontend | `cd crates/rolap-desktop/apps/desktop; npx vue-tsc -b` |
 | Build frontend | `cd crates/rolap-desktop/apps/desktop; npx vite build` |
+| Verify docs menu & links (`mdBook`) | `node scripts/check-docs.mjs` (validates `docs/book.toml`, `docs/src/SUMMARY.md`, and chapter relative links) |
+| Build unified docs portal (`mdBook` + `rustdoc`) | `scripts/build-docs.ps1` (or `./scripts/build-docs.sh` on POSIX) — builds `target/book/` and copies workspace `cargo doc` output into `target/book/api/` |
 | Desktop E2E | `cd crates/rolap-desktop/apps/desktop; npm run test:e2e` |
 
 Raw commands still work; the prefix for Rust is

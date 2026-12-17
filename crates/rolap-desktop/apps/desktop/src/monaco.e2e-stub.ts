@@ -158,6 +158,7 @@ const createStubEditor = (initial?: StubModel) => {
       recordReveal(pos.lineNumber)
       cursorListeners.forEach((fn) => fn({ position: pos }))
     },
+    trigger: () => {},
     focus: () => {},
     layout: () => {},
     dispose: () => {
@@ -185,7 +186,9 @@ export const monaco = {
     setLanguageConfiguration: () => {},
     setMonarchTokensProvider: () => {},
     registerCompletionItemProvider: () => ({ dispose: () => {} }),
+    registerSignatureHelpProvider: () => ({ dispose: () => {} }),
     registerHoverProvider: () => ({ dispose: () => {} }),
+    registerCodeActionProvider: () => ({ dispose: () => {} }),
     CompletionItemKind: {
       Keyword: 17,
       Function: 1,
@@ -207,6 +210,7 @@ export const monaco = {
     },
     defineTheme: () => {},
     setTheme: () => {},
+    setModelLanguage: () => {},
     setModelMarkers: () => {},
   },
 }

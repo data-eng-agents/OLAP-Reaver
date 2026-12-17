@@ -33,6 +33,7 @@ const pages = [
   { name: 'XMLA & AI Studio', path: '/xmla', icon: FileText },
   { name: 'XMLA Explorer', path: '/xmla?tab=explorer', icon: FolderTree },
   { name: 'XMLA Tabular Endpoint Config', path: '/xmla?tab=endpoint', icon: SlidersHorizontal },
+  { name: 'XMLA Endpoints & Connection Strings', path: '/xmla?tab=endpoints', icon: Database },
   { name: 'Arrow Flight SQL Stream Latency', path: '/xmla?tab=flight', icon: Activity },
   { name: 'Lakehouse Maintenance & Tasks', path: '/lakehouse', icon: Layers },
   { name: 'Logs & Audit', path: '/logs', icon: Bug },

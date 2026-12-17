@@ -104,6 +104,8 @@ export const MDX_AXIS_KEYWORDS = [
   'SOLVE_ORDER',
   'VISIBLE',
   'INCLUDEEMPTY',
+  'EXCLUDEEMPTY',
+  'ALL',
 ] as const
 
 export const MDX_OPERATOR_KEYWORDS = [
@@ -166,6 +168,41 @@ export const MDX_MEMBER_PROPERTIES = [
   'Properties',
   'MemberValue',
 ] as const
+
+export const MDX_CELL_PROPERTIES = [
+  'VALUE',
+  'FORMATTED_VALUE',
+  'FORMAT_STRING',
+  'CELL_ORDINAL',
+  'LANGUAGE',
+  'BACK_COLOR',
+  'FORE_COLOR',
+  'FONT_FLAGS',
+  'FONT_NAME',
+  'FONT_SIZE',
+] as const
+
+export const MDX_DIMENSION_PROPERTIES = [
+  'PARENT_UNIQUE_NAME',
+  'MEMBER_CAPTION',
+  'MEMBER_UNIQUE_NAME',
+  'LEVEL_NUMBER',
+  'LEVEL_UNIQUE_NAME',
+  'CHILDREN_CARDINALITY',
+  'KEY0',
+  'MEMBER_NAME',
+  'MEMBER_TYPE',
+] as const
+
+export const MDX_PROPERTY_KEYWORDS = Array.from(
+  new Set([
+    'FORMAT_STRING',
+    'SOLVE_ORDER',
+    'VISIBLE',
+    ...MDX_CELL_PROPERTIES,
+    ...MDX_DIMENSION_PROPERTIES,
+  ]),
+)
 
 export const MDX_FUNCTIONS = [
   { name: 'CrossJoin', snippet: 'CrossJoin(${1:set1}, ${2:set2})', detail: 'Cartesian product of two sets' },
@@ -343,10 +380,273 @@ export function buildStarterMdxForCube(cube: CubeMeta): string {
   return ['SELECT', `  ${colExpr} ON COLUMNS`, `FROM ${cubeRef}`].join('\n')
 }
 
+export interface MdxWithDeclarations {
+  measures: string[]
+  sets: string[]
+}
+
+export interface MdxSignatureInfo {
+  functionName: string
+  label: string
+  documentation: string
+  parameters: Array<{ label: string }>
+  activeParameter: number
+}
+
+/**
+ * Scan an MDX document for query-scoped `WITH MEMBER [Measures].[X]` and
+ * `WITH SET [Name]` declarations so autocomplete exposes user-defined symbols.
+ */
+export function extractWithDeclarations(mdx: string): MdxWithDeclarations {
+  if (!mdx.trim()) return { measures: [], sets: [] }
+  const { tokens } = lexMdx(mdx)
+  const sig = tokens.filter((t) => t.type !== 'ws' && t.type !== 'comment')
+  const measures: string[] = []
+  const sets: string[] = []
+  const seenM = new Set<string>()
+  const seenS = new Set<string>()
+
+  for (let i = 0; i < sig.length; i++) {
+    const t = sig[i]
+    if (t.type !== 'word') continue
+    if (t.upper === 'SELECT' || t.upper === 'FROM') break
+    if (t.upper === 'MEMBER') {
+      if (
+        sig[i + 1]?.type === 'bracket' &&
+        unquoteBracket(sig[i + 1].value).toLowerCase() === 'measures' &&
+        sig[i + 2]?.value === '.' &&
+        sig[i + 3]?.type === 'bracket'
+      ) {
+        const name = unquoteBracket(sig[i + 3].value)
+        const key = name.toLowerCase()
+        if (name && !seenM.has(key)) {
+          seenM.add(key)
+          measures.push(name)
+        }
+      }
+    } else if (t.upper === 'SET') {
+      if (sig[i + 1]?.type === 'bracket') {
+        const name = unquoteBracket(sig[i + 1].value)
+        const key = name.toLowerCase()
+        if (name && !seenS.has(key)) {
+          seenS.add(key)
+          sets.push(name)
+        }
+      }
+    }
+  }
+
+  return { measures, sets }
+}
+
+/**
+ * Resolve the cube referenced by `FROM [Cube]` (including innermost `FROM [Cube]`
+ * in subselects) so semantic completions stay scoped to the active cube.
+ */
+export function extractActiveCubeFromMdx(mdx: string, cubes: CubeMeta[]): CubeMeta | null {
+  if (!mdx.trim() || cubes.length === 0) return null
+  const { tokens } = lexMdx(mdx)
+  const sig = tokens.filter((t) => t.type !== 'ws' && t.type !== 'comment')
+
+  for (let i = sig.length - 1; i >= 0; i--) {
+    const t = sig[i]
+    if (t.type === 'word' && t.upper === 'FROM') {
+      const next = sig[i + 1]
+      if (next && (next.type === 'bracket' || next.type === 'word')) {
+        const raw = next.type === 'bracket' ? unquoteBracket(next.value) : next.value
+        const matched = cubes.find((c) => c.name.toLowerCase() === raw.toLowerCase())
+        if (matched) return matched
+      }
+    }
+  }
+  return null
+}
+
+/**
+ * Compute the Monaco 1-based column replacement range so partial bracketed
+ * tokens (`[Measures].[Un`, `FROM [Sal`) or dotted properties (`.Mem`) never
+ * produce duplicate `[[` or `..` delimiters upon insertion.
+ */
+export function computeMdxReplaceRange(
+  linePrefix: string,
+  wordStartCol: number,
+  cursorCol: number,
+  insertText: string,
+): { startColumn: number; endColumn: number } {
+  const safeCursor = Math.max(1, cursorCol)
+  const safeWordStart = Math.max(1, Math.min(wordStartCol, safeCursor))
+
+  if (insertText.startsWith('[')) {
+    const openBracket = linePrefix.match(/\[(?:[^\]]|\]\])*$/)
+    if (openBracket && typeof openBracket.index === 'number') {
+      return {
+        startColumn: openBracket.index + 1,
+        endColumn: safeCursor,
+      }
+    }
+    return {
+      startColumn: safeWordStart,
+      endColumn: safeCursor,
+    }
+  }
+
+  if (insertText.startsWith('.')) {
+    const trailingDot = linePrefix.match(/\.[a-zA-Z_]*$/)
+    if (trailingDot && typeof trailingDot.index === 'number') {
+      return {
+        startColumn: trailingDot.index + 1,
+        endColumn: safeCursor,
+      }
+    }
+  }
+
+  return {
+    startColumn: safeWordStart,
+    endColumn: safeCursor,
+  }
+}
+
+/**
+ * Compute active MDX function signature and 0-based active argument index at
+ * the end of `textBeforeCursor`, respecting strings, brackets, and nested calls.
+ */
+export function getMdxSignatureHelp(textBeforeCursor: string): MdxSignatureInfo | null {
+  if (!textBeforeCursor) return null
+  const fnDescMap = new Map<string, string>(
+    MDX_FUNCTIONS.map((f) => [f.name.toUpperCase(), f.detail]),
+  )
+
+  type CallFrame = { fnName: string | null; commas: number; braceDepth: number }
+  const stack: CallFrame[] = []
+  let i = 0
+
+  while (i < textBeforeCursor.length) {
+    const ch = textBeforeCursor[i]
+    const next = textBeforeCursor[i + 1]
+
+    // Skip comments
+    if ((ch === '-' && next === '-') || (ch === '/' && next === '/')) {
+      while (i < textBeforeCursor.length && textBeforeCursor[i] !== '\n') i += 1
+      continue
+    }
+    if (ch === '/' && next === '*') {
+      i += 2
+      while (i < textBeforeCursor.length && !(textBeforeCursor[i] === '*' && textBeforeCursor[i + 1] === '/')) {
+        i += 1
+      }
+      i += 2
+      continue
+    }
+    // Skip strings
+    if (ch === "'" || ch === '"') {
+      const quote = ch
+      i += 1
+      while (i < textBeforeCursor.length) {
+        if (textBeforeCursor[i] === quote) {
+          if (textBeforeCursor[i + 1] === quote) {
+            i += 2
+            continue
+          }
+          i += 1
+          break
+        }
+        i += 1
+      }
+      continue
+    }
+    // Skip bracket identifiers `[...]`
+    if (ch === '[') {
+      i += 1
+      while (i < textBeforeCursor.length) {
+        if (textBeforeCursor[i] === ']' && textBeforeCursor[i + 1] === ']') {
+          i += 2
+          continue
+        }
+        if (textBeforeCursor[i] === ']') {
+          i += 1
+          break
+        }
+        if (textBeforeCursor[i] === '\n') break
+        i += 1
+      }
+      continue
+    }
+
+    if (ch === '(') {
+      // Look backwards over optional whitespace for function identifier
+      let back = i - 1
+      while (back >= 0 && /\s/.test(textBeforeCursor[back])) back -= 1
+      let identStart = back
+      while (identStart >= 0 && /[a-zA-Z0-9_]/.test(textBeforeCursor[identStart])) {
+        identStart -= 1
+      }
+      const ident = textBeforeCursor.slice(identStart + 1, back + 1)
+      const prevChar = identStart >= 0 ? textBeforeCursor[identStart] : ''
+      const isValidFn = ident.length > 0 && prevChar !== '.' && prevChar !== ']'
+      stack.push({
+        fnName: isValidFn ? ident : null,
+        commas: 0,
+        braceDepth: 0,
+      })
+      i += 1
+      continue
+    }
+
+    if (ch === ')') {
+      if (stack.length > 0) stack.pop()
+      i += 1
+      continue
+    }
+
+    const top = stack[stack.length - 1]
+    if (top) {
+      if (ch === '{') top.braceDepth += 1
+      else if (ch === '}') top.braceDepth = Math.max(0, top.braceDepth - 1)
+      else if (ch === ',' && top.braceDepth === 0) top.commas += 1
+    }
+    i += 1
+  }
+
+  for (let idx = stack.length - 1; idx >= 0; idx--) {
+    const frame = stack[idx]
+    if (!frame.fnName) continue
+    const upper = frame.fnName.toUpperCase()
+    const arity = MDX_FUNCTION_ARITY[upper]
+    const fnSpec = MDX_FUNCTIONS.find((f) => f.name.toUpperCase() === upper)
+    const label = arity?.label ?? fnSpec?.snippet.replace(/\$\{\d+:([^}]+)\}/g, '$1')
+    if (!label) continue
+
+    const openIdx = label.indexOf('(')
+    const closeIdx = label.lastIndexOf(')')
+    const inner = openIdx >= 0 && closeIdx > openIdx ? label.slice(openIdx + 1, closeIdx) : ''
+    const params = inner
+      ? inner
+          .split(',')
+          .map((p) => p.replace(/^[\s[\]]+|[\s[\]]+$/g, '').trim())
+          .filter(Boolean)
+          .map((p) => ({ label: p }))
+      : []
+
+    const canonicalName = FUNCTION_CASE_MAP.get(upper) ?? fnSpec?.name ?? frame.fnName
+    const activeParameter =
+      params.length > 0 ? Math.min(frame.commas, params.length - 1) : 0
+
+    return {
+      functionName: canonicalName,
+      label,
+      documentation: fnDescMap.get(upper) ?? 'MDX function',
+      parameters: params,
+      activeParameter,
+    }
+  }
+
+  return null
+}
+
 /** Gather autocomplete entries for Monaco from active semantic cubes. */
 export function buildSemanticCompletionItems(
   cubes: CubeMeta[],
-  options: { includeHidden?: boolean } = {},
+  options: { includeHidden?: boolean; withDeclarations?: MdxWithDeclarations } = {},
 ): SemanticCompletionItem[] {
   const includeHidden = options.includeHidden === true
   const items: SemanticCompletionItem[] = []
@@ -357,6 +657,26 @@ export function buildSemanticCompletionItems(
     if (seen.has(key)) return
     seen.add(key)
     items.push(item)
+  }
+
+  for (const mName of options.withDeclarations?.measures ?? []) {
+    const ref = formatMeasureMdx(mName)
+    pushUnique({
+      label: ref,
+      insertText: ref,
+      detail: 'Query-scoped WITH MEMBER',
+      kind: 'measure',
+    })
+  }
+
+  for (const sName of options.withDeclarations?.sets ?? []) {
+    const ref = escapeMdxBracket(sName)
+    pushUnique({
+      label: ref,
+      insertText: ref,
+      detail: 'Query-scoped WITH SET',
+      kind: 'level',
+    })
   }
 
   for (const kw of MDX_KEYWORDS) {
@@ -428,80 +748,137 @@ export function buildSemanticCompletionItems(
 }
 
 /**
- * Context-aware MDX completions driven by cursor line prefix:
- * - After `[Measures].` -> prioritize measure names
- * - After `[Dimension].` -> prioritize that dimension's hierarchies/levels + properties
- * - After `FROM ` -> prioritize cube names
- * - After `ON ` -> prioritize axis names (`COLUMNS`, `ROWS`, `PAGES`, `CHAPTERS`, `SECTIONS`)
+ * Context-aware MDX completions driven by cursor line prefix (and optional full
+ * query text for `FROM [Cube]` scoping & `WITH MEMBER`/`WITH SET` symbols):
+ * - After `[Measures].` -> prioritize cube + `WITH MEMBER` measures
+ * - After `[Dimension].` / `[Dim].[Hier].` / `[Dim].[Level].` -> resolve child levels or member properties
+ * - After `FROM ` -> suggest all loaded cubes
+ * - After `ON ` -> suggest axis targets (`COLUMNS`, `ROWS`, ..., `AXIS(0)`)
+ * - Inside `Order` / `Count` / `Union` / `Except` / `Intersect` optional flags -> suggest flag keywords
+ * - Inside `DRILLTHROUGH ` -> suggest `MAXROWS` / `SELECT`
  */
 export function buildContextualCompletionItems(
   cubes: CubeMeta[],
   linePrefix: string,
-  options: { includeHidden?: boolean } = {},
+  options: { includeHidden?: boolean; fullText?: string; textBeforeCursor?: string } = {},
 ): SemanticCompletionItem[] {
   const includeHidden = options.includeHidden === true
   const trimmed = linePrefix.trimEnd()
+  const withDecl = options.fullText ? extractWithDeclarations(options.fullText) : { measures: [], sets: [] }
+  const activeCube = options.fullText ? extractActiveCubeFromMdx(options.fullText, cubes) : null
+  const scopedCubes = activeCube ? [activeCube] : cubes
 
-  // Context 1: `[Measures].`
-  if (/\[Measures\]\.\s*(?:\[[^\]]*)?$/i.test(trimmed)) {
-    const out: SemanticCompletionItem[] = []
-    const seen = new Set<string>()
-    for (const cube of cubes) {
-      for (const m of cube.measures ?? []) {
-        if (m.hidden && !includeHidden) continue
-        const bracket = escapeMdxBracket(m.name)
+  // Context 1: multi-segment bracket chain ending in `.` (+ optional partial `[Name` or `Prop`)
+  const chainMatch = trimmed.match(
+    /((?:\[(?:[^\]]|\]\])+\]\s*\.\s*)+)(\[(?:[^\]]|\]\])*|[a-zA-Z_]\w*)?$/,
+  )
+  if (chainMatch && chainMatch[1]) {
+    const segments = Array.from(chainMatch[1].matchAll(/\[((?:[^\]]|\]\])*)\]/g)).map((m) =>
+      m[1].replace(/\]\]/g, ']'),
+    )
+    const headLower = (segments[0] ?? '').toLowerCase()
+
+    // `[Measures].` or `[Measures].[partial`
+    if (segments.length === 1 && headLower === 'measures') {
+      const out: SemanticCompletionItem[] = []
+      const seen = new Set<string>()
+      for (const mName of withDecl.measures) {
+        const bracket = escapeMdxBracket(mName)
         if (seen.has(bracket)) continue
         seen.add(bracket)
         out.push({
           label: `[Measures].${bracket}`,
           insertText: bracket,
-          detail: `${cube.name} · ${m.aggregation ?? 'measure'}${m.column ? ` (${m.column})` : ''}`,
+          detail: 'Query-scoped WITH MEMBER',
           kind: 'measure',
         })
       }
-    }
-    if (out.length > 0) return out
-  }
-
-  // Context 2: `[Dimension].` or `[Dimension].[Hierarchy].`
-  const dimMatch = trimmed.match(/\[((?:[^\]]|\]\])+)\]\.\s*(?:\[[^\]]*)?$/)
-  if (dimMatch) {
-    const dimRaw = dimMatch[1].replace(/\]\]/g, ']').toLowerCase()
-    const out: SemanticCompletionItem[] = []
-    const seen = new Set<string>()
-    for (const cube of cubes) {
-      const dim = cube.dimensions.find((d) => d.name.toLowerCase() === dimRaw)
-      if (!dim) continue
-      for (const hier of dim.hierarchies ?? []) {
-        for (const lvl of hier.levels ?? []) {
-          const isSameHier = hier.name.toLowerCase() === dim.name.toLowerCase()
-          const tail = isSameHier
-            ? `${escapeMdxBracket(lvl.name)}.Members`
-            : `${escapeMdxBracket(hier.name)}.${escapeMdxBracket(lvl.name)}.Members`
-          if (seen.has(tail)) continue
-          seen.add(tail)
+      for (const cube of scopedCubes) {
+        for (const m of cube.measures ?? []) {
+          if (m.hidden && !includeHidden) continue
+          const bracket = escapeMdxBracket(m.name)
+          if (seen.has(bracket)) continue
+          seen.add(bracket)
           out.push({
-            label: `[${dim.name}].${tail}`,
-            insertText: tail,
-            detail: `${cube.name} · ${hier.name}${lvl.column ? ` (${lvl.column})` : ''}`,
-            kind: 'level',
+            label: `[Measures].${bracket}`,
+            insertText: bracket,
+            detail: `${cube.name} · ${m.aggregation ?? 'measure'}${m.column ? ` (${m.column})` : ''}`,
+            kind: 'measure',
           })
         }
       }
+      if (out.length > 0) return out
     }
-    for (const prop of MDX_MEMBER_PROPERTIES) {
-      out.push({
-        label: prop,
-        insertText: prop,
-        detail: 'MDX member / set property',
-        kind: 'keyword',
-      })
+
+    // `[Dim].`, `[Dim].[Hier].`, or `[Dim].[Hier].[Level].`
+    if (segments.length >= 1 && headLower !== 'measures') {
+      const out: SemanticCompletionItem[] = []
+      const seen = new Set<string>()
+      const pushOut = (item: SemanticCompletionItem) => {
+        const k = `${item.kind}:${item.insertText}`
+        if (seen.has(k)) return
+        seen.add(k)
+        out.push(item)
+      }
+
+      if (segments.length === 1) {
+        for (const cube of scopedCubes) {
+          const dim = cube.dimensions.find((d) => d.name.toLowerCase() === headLower)
+          if (!dim) continue
+          for (const hier of dim.hierarchies ?? []) {
+            for (const lvl of hier.levels ?? []) {
+              const isSameHier = hier.name.toLowerCase() === dim.name.toLowerCase()
+              const tail = isSameHier
+                ? `${escapeMdxBracket(lvl.name)}.Members`
+                : `${escapeMdxBracket(hier.name)}.${escapeMdxBracket(lvl.name)}.Members`
+              pushOut({
+                label: `[${dim.name}].${tail}`,
+                insertText: tail,
+                detail: `${cube.name} · ${hier.name}${lvl.column ? ` (${lvl.column})` : ''}`,
+                kind: 'level',
+              })
+            }
+          }
+        }
+      } else if (segments.length === 2) {
+        const secondLower = segments[1].toLowerCase()
+        for (const cube of scopedCubes) {
+          const dim = cube.dimensions.find((d) => d.name.toLowerCase() === headLower)
+          if (!dim) continue
+          const matchedHier = (dim.hierarchies ?? []).find(
+            (h) => h.name.toLowerCase() === secondLower,
+          )
+          const matchesLevelOnly = (dim.hierarchies ?? []).some((h) =>
+            h.levels.some((l) => l.name.toLowerCase() === secondLower),
+          )
+          if (matchedHier && !matchesLevelOnly) {
+            for (const lvl of matchedHier.levels ?? []) {
+              const tail = `${escapeMdxBracket(lvl.name)}.Members`
+              pushOut({
+                label: `[${dim.name}].[${matchedHier.name}].${tail}`,
+                insertText: tail,
+                detail: `${cube.name} · ${matchedHier.name}${lvl.column ? ` (${lvl.column})` : ''}`,
+                kind: 'level',
+              })
+            }
+          }
+        }
+      }
+
+      for (const prop of MDX_MEMBER_PROPERTIES) {
+        pushOut({
+          label: prop,
+          insertText: prop,
+          detail: 'MDX member / set property',
+          kind: 'keyword',
+        })
+      }
+      if (out.length > 0) return out
     }
-    if (out.length > 0) return out
   }
 
-  // Context 3: after `FROM`
-  if (/\bFROM\s+\[?[^\s\]]*$/i.test(linePrefix)) {
+  // Context 2: after `FROM`
+  if (/\bFROM\s+(?:\[(?:[^\]]|\]\])*|[a-zA-Z_][\w]*)?$/i.test(linePrefix)) {
     const cubeItems: SemanticCompletionItem[] = cubes.map((cube) => ({
       label: formatCubeMdx(cube.name),
       insertText: formatCubeMdx(cube.name),
@@ -511,17 +888,169 @@ export function buildContextualCompletionItems(
     if (cubeItems.length > 0) return cubeItems
   }
 
-  // Context 4: after `ON`
+  // Context 3: after `ON`
   if (/\bON\s+[a-zA-Z]*$/i.test(linePrefix)) {
-    return (['COLUMNS', 'ROWS', 'PAGES', 'CHAPTERS', 'SECTIONS'] as const).map((axis) => ({
-      label: axis,
-      insertText: axis,
-      detail: 'MDX query axis target',
-      kind: 'keyword',
+    return (['COLUMNS', 'ROWS', 'PAGES', 'CHAPTERS', 'SECTIONS', 'AXIS(0)', 'AXIS(1)'] as const).map(
+      (axis) => ({
+        label: axis,
+        insertText: axis,
+        detail: 'MDX query axis target',
+        kind: 'keyword',
+      }),
+    )
+  }
+
+  // Context 4: after `DRILLTHROUGH `
+  if (/\bDRILLTHROUGH\s+[a-zA-Z]*$/i.test(linePrefix)) {
+    return [
+      { label: 'MAXROWS', insertText: 'MAXROWS ${1:250}\nSELECT ', detail: 'Bound drillthrough row count', kind: 'keyword' },
+      { label: 'SELECT', insertText: 'SELECT ', detail: 'Drillthrough inner SELECT clause', kind: 'keyword' },
+    ]
+  }
+
+  // Context 4b: CELL PROPERTIES / DIMENSION PROPERTIES clause attributes
+  const beforeCursor = options.textBeforeCursor ?? linePrefix
+  if (/\bCELL\s+PROPERTIES\s+(?:[a-zA-Z0-9_]+\s*,\s*)*[a-zA-Z0-9_]*$/i.test(beforeCursor)) {
+    return MDX_CELL_PROPERTIES.map((prop) => ({
+      label: prop,
+      insertText: prop,
+      detail: 'MDX intrinsic cell property',
+      kind: 'keyword' as const,
+    }))
+  }
+  if (/\bDIMENSION\s+PROPERTIES\s+(?:[a-zA-Z0-9_]+\s*,\s*)*[a-zA-Z0-9_]*$/i.test(beforeCursor)) {
+    return MDX_DIMENSION_PROPERTIES.map((prop) => ({
+      label: prop,
+      insertText: prop,
+      detail: 'MDX intrinsic dimension member property',
+      kind: 'keyword' as const,
     }))
   }
 
-  return buildSemanticCompletionItems(cubes, options)
+  // Context 5: WITH MEMBER trailing property list (FORMAT_STRING / SOLVE_ORDER / VISIBLE)
+  if (/\bWITH\b[\s\S]*\bMEMBER\b[\s\S]*\bAS\b[\s\S]*,\s*[a-zA-Z_]*$/i.test(linePrefix)) {
+    return [
+      { label: 'FORMAT_STRING', insertText: "FORMAT_STRING = '#,##0.00'", detail: 'Cell display format mask', kind: 'keyword' },
+      { label: 'SOLVE_ORDER', insertText: 'SOLVE_ORDER = 1', detail: 'Calculated member evaluation precedence', kind: 'keyword' },
+      { label: 'VISIBLE', insertText: 'VISIBLE = 1', detail: 'Calculated member metadata visibility', kind: 'keyword' },
+    ]
+  }
+
+  // Context 6: Function-argument flag completions (`Order`, `Count`, `Union`/`Except`/`Intersect`)
+  const sig = getMdxSignatureHelp(beforeCursor)
+  if (sig) {
+    const fnUpper = sig.functionName.toUpperCase()
+    if (fnUpper === 'ORDER' && sig.activeParameter === 2) {
+      return (['DESC', 'ASC', 'BDESC', 'BASC'] as const).map((flag) => ({
+        label: flag,
+        insertText: flag,
+        detail: `Order direction (${flag.startsWith('B') ? 'break hierarchy' : 'preserve hierarchy'})`,
+        kind: 'keyword',
+      }))
+    }
+    if (fnUpper === 'COUNT' && sig.activeParameter === 1) {
+      return (['INCLUDEEMPTY', 'EXCLUDEEMPTY'] as const).map((flag) => ({
+        label: flag,
+        insertText: flag,
+        detail: 'Count empty-cell handling flag',
+        kind: 'keyword',
+      }))
+    }
+    if (
+      (fnUpper === 'UNION' || fnUpper === 'EXCEPT' || fnUpper === 'INTERSECT' || fnUpper === 'GENERATE') &&
+      sig.activeParameter === 2
+    ) {
+      return [
+        { label: 'ALL', insertText: 'ALL', detail: 'Retain duplicate tuples in set result', kind: 'keyword' },
+      ]
+    }
+  }
+
+  // Context 7: After axis set `}` or `)` inside SELECT (before `ON` / `FROM` / `WHERE`)
+  if (
+    /(?:[})])\s+[a-zA-Z]*$/.test(linePrefix) &&
+    !/\bON\s+[a-zA-Z]*$/i.test(linePrefix) &&
+    !/\b(?:FROM|WHERE)\b/i.test(beforeCursor)
+  ) {
+    return [
+      { label: 'ON COLUMNS', insertText: 'ON COLUMNS', detail: 'Bind expression to axis 0 (columns)', kind: 'keyword' },
+      { label: 'ON ROWS', insertText: 'ON ROWS', detail: 'Bind expression to axis 1 (rows)', kind: 'keyword' },
+      { label: 'HAVING', insertText: 'HAVING ', detail: 'Filter non-empty axis tuples', kind: 'keyword' },
+      { label: 'DIMENSION PROPERTIES', insertText: 'DIMENSION PROPERTIES ', detail: 'Request intrinsic member properties', kind: 'keyword' },
+      ...buildSemanticCompletionItems(scopedCubes, {
+        includeHidden,
+        withDeclarations: withDecl,
+      }),
+    ]
+  }
+
+  // Context 8: Inside `WHERE` slicer clause (scope to active cube dimensions/measures + tuple wrapper)
+  if (/\bWHERE\b(?![\s\S]*\bCELL\b)/i.test(beforeCursor)) {
+    if (/\bWHERE\s*$/i.test(linePrefix)) {
+      const slicerItems: SemanticCompletionItem[] = [
+        { label: '( ... )', insertText: '(${1:[Measures].[Unit Sales]})', detail: 'Tuple slicer expression', kind: 'keyword' },
+      ]
+      for (const cube of scopedCubes) {
+        for (const dim of cube.dimensions ?? []) {
+          const firstHier = dim.hierarchies?.[0]
+          const firstLvl = firstHier?.levels?.[0]
+          if (firstLvl) {
+            const ref = formatDimensionLevelMdx(dim.name, firstHier?.name, firstLvl.name).replace(/\.Members$/, '')
+            slicerItems.push({
+              label: ref,
+              insertText: ref,
+              detail: `${cube.name} · Slicer dimension (${dim.name})`,
+              kind: 'level',
+            })
+          }
+        }
+        for (const m of cube.measures ?? []) {
+          if (m.hidden && !includeHidden) continue
+          const mRef = formatMeasureMdx(m.name)
+          slicerItems.push({
+            label: mRef,
+            insertText: mRef,
+            detail: `${cube.name} · Slicer measure`,
+            kind: 'measure',
+          })
+        }
+      }
+      if (slicerItems.length > 1) return slicerItems
+    }
+  }
+
+  // Context 9: Opening `[` at root identifier position (suggest `[Measures]`, `[Dimension]`, WITH sets)
+  if (/(?:^|[\s{(,])\[(?:[^\].\]]|\]\])*$/.test(linePrefix)) {
+    const roots: SemanticCompletionItem[] = [
+      { label: '[Measures]', insertText: '[Measures]', detail: 'Cube measures hierarchy', kind: 'measure' },
+    ]
+    const seen = new Set<string>(['[Measures]'])
+    for (const sName of withDecl.sets) {
+      const b = escapeMdxBracket(sName)
+      if (seen.has(b)) continue
+      seen.add(b)
+      roots.push({ label: b, insertText: b, detail: 'Query-scoped WITH SET', kind: 'level' })
+    }
+    for (const cube of scopedCubes) {
+      for (const dim of cube.dimensions ?? []) {
+        const b = escapeMdxBracket(dim.name)
+        if (seen.has(b)) continue
+        seen.add(b)
+        roots.push({
+          label: b,
+          insertText: b,
+          detail: `${cube.name} · Dimension (${dim.hierarchies.length} ${dim.hierarchies.length === 1 ? 'hierarchy' : 'hierarchies'})`,
+          kind: 'level',
+        })
+      }
+    }
+    if (roots.length > 1) return roots
+  }
+
+  return buildSemanticCompletionItems(scopedCubes, {
+    includeHidden,
+    withDeclarations: withDecl,
+  })
 }
 
 interface MdxLexToken {
@@ -2030,14 +2559,14 @@ export function parseServerMdxErrors(errorText: string | null | undefined, mdx: 
 
 /**
  * Resolve rich Markdown metadata for Monaco hover tooltips when cursor rests on
- * `[Measures].[X]`, `[Dim].[Level]`, or `[Cube]`.
+ * `[Measures].[X]`, `[Dim].[Level]`, `[Dim].[Hier]`, `[Dim]`, `[Cube]`, or an MDX function.
  */
 export function getMdxHoverMarkdown(
   lineText: string,
   col1Based: number,
   cubes: CubeMeta[],
 ): string | null {
-  if (!lineText || cubes.length === 0) return null
+  if (!lineText) return null
   const idx = Math.max(0, Math.min(lineText.length - 1, col1Based - 1))
 
   // Match connected `[...].[...]` chains (preserving spaces inside brackets)
@@ -2051,14 +2580,68 @@ export function getMdxHoverMarkdown(
       break
     }
   }
-  if (!fragment) return null
-  const segments = Array.from(fragment.matchAll(/\[((?:[^\]]|\]\])*)\]/g)).map((m) =>
-    m[1].replace(/\]\]/g, ']'),
-  )
+
+  // Fallback: unbracketed MDX function / intrinsic property hover
+  if (!fragment) {
+    const wordRe = /[a-zA-Z_]\w*/g
+    for (const m of lineText.matchAll(wordRe)) {
+      const start = m.index ?? 0
+      const end = start + m[0].length
+      if (idx >= start && idx <= end) {
+        const upper = m[0].toUpperCase()
+        const fnSpec = MDX_FUNCTIONS.find((f) => f.name.toUpperCase() === upper)
+        const arity = MDX_FUNCTION_ARITY[upper]
+        if (fnSpec) {
+          const sigLabel = arity?.label ?? fnSpec.snippet.replace(/\$\{\d+:([^}]+)\}/g, '$1')
+          return [`**MDX Function:** \`${sigLabel}\``, fnSpec.detail].join('\n\n')
+        }
+        if ((MDX_MEMBER_PROPERTIES as readonly string[]).some((p) => p.toUpperCase() === upper)) {
+          return `**MDX Property:** \`.${m[0]}\`\n\nNavigates member or set metadata on an OLAP axis.`
+        }
+        break
+      }
+    }
+    return null
+  }
+
+  const segmentMatches = Array.from(lineText.matchAll(/\[((?:[^\]]|\]\])*)\]/g))
+  const fragmentMatch = (() => {
+    for (const m of lineText.matchAll(chainRe)) {
+      const start = m.index ?? 0
+      const end = start + m[0].length
+      if (idx >= start && idx <= end) {
+        return { text: m[0], start, end }
+      }
+    }
+    return null
+  })()
+
+  const segEntries = fragmentMatch
+    ? segmentMatches
+        .filter((m) => {
+          const s = m.index ?? 0
+          return s >= fragmentMatch.start && s <= fragmentMatch.end
+        })
+        .map((m) => ({
+          name: m[1].replace(/\]\]/g, ']'),
+          start: m.index ?? 0,
+          end: (m.index ?? 0) + m[0].length,
+        }))
+    : []
+
+  const hoveredSegIdxRaw = segEntries.findIndex((s) => idx >= s.start && idx <= s.end)
+  const hoveredSegIdx = hoveredSegIdxRaw >= 0 ? hoveredSegIdxRaw : segEntries.length - 1
+  const segments = segEntries.map((s) => s.name)
   if (segments.length === 0) return null
 
+  if (hoveredSegIdx === 0 && segments[0].toLowerCase() === 'measures') {
+    return '**Measures Dimension** `[Measures]`\n\nContains numeric physical measures and query-scoped `WITH MEMBER` calculations.'
+  }
+
+  if (cubes.length === 0) return null
+
   // Case 1: Measure `[Measures].[Name]`
-  if (segments[0].toLowerCase() === 'measures' && segments[1]) {
+  if (segments[0].toLowerCase() === 'measures' && segments[1] && hoveredSegIdx >= 1) {
     const targetName = segments[1].toLowerCase()
     for (const cube of cubes) {
       const m = cube.measures.find((item) => item.name.toLowerCase() === targetName)
@@ -2079,9 +2662,10 @@ export function getMdxHoverMarkdown(
     }
   }
 
-  // Case 2: Cube `[Sales]`
-  if (segments.length === 1) {
-    const cube = cubes.find((c) => c.name.toLowerCase() === segments[0].toLowerCase())
+  // Case 2: Cube `[Sales]` or hovered segment 0 Dimension `[Product]`
+  if (hoveredSegIdx === 0) {
+    const segLower = segments[0].toLowerCase()
+    const cube = cubes.find((c) => c.name.toLowerCase() === segLower)
     if (cube) {
       const parts = [`**Cube:** \`[${cube.name}]\``]
       const meta: string[] = []
@@ -2092,16 +2676,52 @@ export function getMdxHoverMarkdown(
       if (cube.grain) parts.push(`Grain: ${cube.grain}`)
       return parts.join('\n\n')
     }
+    for (const c of cubes) {
+      const dim = c.dimensions.find((d) => d.name.toLowerCase() === segLower)
+      if (!dim) continue
+      const lines = [`**Dimension:** \`[${dim.name}]\` (${c.name})`]
+      const info: string[] = []
+      if (dim.table) info.push(`Table: \`${dim.table}\``)
+      else info.push('Degenerate on fact')
+      if (dim.join?.fact_column && dim.join?.dim_column) {
+        info.push(`Join: \`${dim.join.fact_column} = ${dim.join.dim_column}\``)
+      }
+      if (info.length > 0) lines.push(info.join(' · '))
+      if (dim.hierarchies.length > 0) {
+        const summary = dim.hierarchies
+          .map((h) => `${h.name} (${h.levels.map((l) => l.name).join(' → ')})`)
+          .join('; ')
+        lines.push(`Hierarchies: ${summary}`)
+      }
+      return lines.join('\n\n')
+    }
   }
 
-  // Case 3: Dimension / Level `[Dim].[Level]` or `[Dim].[Hier].[Level]`
+  // Case 3: Hovered Hierarchy `[Dim].[Hier]` or Level `[Dim].[Level]` / `[Dim].[Hier].[Level]`
   const dimName = segments[0].toLowerCase()
-  const levelTarget = (segments.length >= 3 ? segments[2] : segments[1] ?? '').toLowerCase()
+  const activeTarget = (
+    hoveredSegIdx === 1
+      ? segments[1]
+      : segments[Math.min(hoveredSegIdx, 2)] ?? segments[1] ?? ''
+  ).toLowerCase()
+
   for (const cube of cubes) {
     const dim = cube.dimensions.find((d) => d.name.toLowerCase() === dimName)
     if (!dim) continue
+
+    if (hoveredSegIdx === 1) {
+      const hierMatch = dim.hierarchies.find((h) => h.name.toLowerCase() === activeTarget)
+      const levelMatch = dim.hierarchies.some((h) =>
+        h.levels.some((l) => l.name.toLowerCase() === activeTarget),
+      )
+      if (hierMatch && !levelMatch) {
+        const levelsText = hierMatch.levels.map((l) => l.name).join(' → ') || 'No levels'
+        return `**Hierarchy:** \`[${dim.name}].[${hierMatch.name}]\` (${cube.name})\n\nLevels: ${levelsText}`
+      }
+    }
+
     for (const hier of dim.hierarchies) {
-      const lvl = hier.levels.find((l) => l.name.toLowerCase() === levelTarget)
+      const lvl = hier.levels.find((l) => l.name.toLowerCase() === activeTarget)
       if (lvl) {
         const lines = [`**Level:** \`[${dim.name}].[${lvl.name}]\` (${cube.name})`]
         const info: string[] = []
@@ -2129,6 +2749,11 @@ export function setMdxDiagnosticsForUri(uri: string, items: MdxDiagnostic[]): vo
   diagnosticsByUri.set(uri, items)
 }
 
+export function clearMdxDiagnosticsForUri(uri: string): void {
+  if (!uri) return
+  diagnosticsByUri.delete(uri)
+}
+
 /**
  * Register the `mdx` Monarch grammar, bracket configuration, semantic themes,
  * contextual autocompletion, hover tooltips, and Quick Fix code actions once per Monaco runtime.
@@ -2149,9 +2774,11 @@ export function registerMdxLanguage(
       { token: 'keyword.clause', foreground: '1D4ED8', fontStyle: 'bold' },
       { token: 'keyword.axis', foreground: '4338CA', fontStyle: 'bold' },
       { token: 'keyword.operator', foreground: '6D28D9', fontStyle: 'bold' },
+      { token: 'keyword.property', foreground: '0E7490', fontStyle: 'bold' },
       { token: 'keyword', foreground: '1D4ED8', fontStyle: 'bold' },
       { token: 'predefined', foreground: '0F766E', fontStyle: 'bold' },
       { token: 'variable.other.measure', foreground: '9A3412', fontStyle: 'bold' },
+      { token: 'type.cube', foreground: '047857', fontStyle: 'bold' },
       { token: 'type.identifier', foreground: '7C2D12' },
       { token: 'attribute.name', foreground: '0369A1' },
       { token: 'number.float', foreground: 'B45309' },
@@ -2159,6 +2786,8 @@ export function registerMdxLanguage(
       { token: 'string', foreground: '15803D' },
       { token: 'comment', foreground: '64748B', fontStyle: 'italic' },
       { token: 'operator', foreground: '475569' },
+      { token: 'delimiter.curly', foreground: '334155', fontStyle: 'bold' },
+      { token: 'delimiter.parenthesis', foreground: '334155' },
     ],
     colors: {
       'editorError.foreground': '#B91C1C',
@@ -2174,9 +2803,11 @@ export function registerMdxLanguage(
       { token: 'keyword.clause', foreground: '60A5FA', fontStyle: 'bold' },
       { token: 'keyword.axis', foreground: '818CF8', fontStyle: 'bold' },
       { token: 'keyword.operator', foreground: 'C084FC', fontStyle: 'bold' },
+      { token: 'keyword.property', foreground: '22D3EE', fontStyle: 'bold' },
       { token: 'keyword', foreground: '60A5FA', fontStyle: 'bold' },
       { token: 'predefined', foreground: '2DD4BF', fontStyle: 'bold' },
       { token: 'variable.other.measure', foreground: 'FB923C', fontStyle: 'bold' },
+      { token: 'type.cube', foreground: '34D399', fontStyle: 'bold' },
       { token: 'type.identifier', foreground: 'FDBA74' },
       { token: 'attribute.name', foreground: '38BDF8' },
       { token: 'number.float', foreground: 'FCD34D' },
@@ -2184,6 +2815,8 @@ export function registerMdxLanguage(
       { token: 'string', foreground: '4ADE80' },
       { token: 'comment', foreground: '94A3B8', fontStyle: 'italic' },
       { token: 'operator', foreground: 'CBD5E1' },
+      { token: 'delimiter.curly', foreground: 'E2E8F0', fontStyle: 'bold' },
+      { token: 'delimiter.parenthesis', foreground: 'CBD5E1' },
     ],
     colors: {
       'editorError.foreground': '#F87171',
@@ -2225,10 +2858,12 @@ export function registerMdxLanguage(
     clauseKeywords: [...MDX_CLAUSE_KEYWORDS],
     axisKeywords: [...MDX_AXIS_KEYWORDS],
     operatorKeywords: [...MDX_OPERATOR_KEYWORDS],
+    propertyKeywords: [...MDX_PROPERTY_KEYWORDS],
     functions: MDX_FUNCTIONS.map((f) => f.name.toUpperCase()),
     properties: MDX_MEMBER_PROPERTIES.map((p) => p.toUpperCase()),
     tokenizer: {
       root: [
+        [/[ \t\r\n]+/, 'white'],
         [/--.*$/, 'comment'],
         [/\/\/.*$/, 'comment'],
         [/\/\*/, 'comment', '@comment'],
@@ -2237,6 +2872,7 @@ export function registerMdxLanguage(
         [/\[(?:[^\]]|\]\])*\]/, 'type.identifier'],
         [/'([^']|'')*'/, 'string'],
         [/"([^"]|"")*"/, 'string'],
+        [/\bFROM\b/, { token: 'keyword.clause', next: '@fromTarget' }],
         [/\d+\.\d+(?:[eE][+-]?\d+)?/, 'number.float'],
         [/\d+(?:[eE][+-]?\d+)?/, 'number'],
         [/\.[a-zA-Z_][\w]*/, 'attribute.name'],
@@ -2244,6 +2880,7 @@ export function registerMdxLanguage(
           /[a-zA-Z_][\w]*/,
           {
             cases: {
+              '@propertyKeywords': 'keyword.property',
               '@clauseKeywords': 'keyword.clause',
               '@axisKeywords': 'keyword.axis',
               '@operatorKeywords': 'keyword.operator',
@@ -2252,8 +2889,21 @@ export function registerMdxLanguage(
             },
           },
         ],
-        [/[{}()]/, '@brackets'],
+        [/[{}]/, 'delimiter.curly'],
+        [/[()]/, 'delimiter.parenthesis'],
         [/<>|[<>]=?|:=|::|[=+\-*/,.:]/, 'operator'],
+      ],
+      fromTarget: [
+        [/[ \t\r\n]+/, 'white'],
+        [/--.*$/, 'comment'],
+        [/\/\/.*$/, 'comment'],
+        [/\/\*/, 'comment', '@comment'],
+        [/\(/, { token: 'delimiter.parenthesis', next: '@pop' }],
+        [/\[(?:[^\]]|\]\])*\](?=\s*\.)/, 'type.cube'],
+        [/\./, 'operator'],
+        [/\[(?:[^\]]|\]\])*\]/, { token: 'type.cube', next: '@pop' }],
+        [/[a-zA-Z_][\w]*/, { token: 'type.cube', next: '@pop' }],
+        ['', '', '@pop'],
       ],
       comment: [
         [/[^/*]+/, 'comment'],
@@ -2264,27 +2914,35 @@ export function registerMdxLanguage(
   })
 
   monacoApi.languages?.registerCompletionItemProvider?.('mdx', {
-    triggerCharacters: ['[', '.', ' '],
+    triggerCharacters: ['[', '.', ' ', ','],
     provideCompletionItems(model, position) {
       const word = model.getWordUntilPosition(position)
-      const range = {
-        startLineNumber: position.lineNumber,
-        endLineNumber: position.lineNumber,
-        startColumn: word.startColumn,
-        endColumn: word.endColumn,
-      }
       const linePrefix = model.getLineContent(position.lineNumber).slice(0, position.column - 1)
-      const replaceStart = linePrefix.endsWith('[') ? Math.max(1, position.column - 1) : word.startColumn
-      const bracketRange = {
-        startLineNumber: position.lineNumber,
+      const fullText = model.getValue()
+      const textBeforeCursor = model.getValueInRange({
+        startLineNumber: 1,
+        startColumn: 1,
         endLineNumber: position.lineNumber,
-        startColumn: replaceStart,
         endColumn: position.column,
-      }
+      })
+      const specs = buildContextualCompletionItems(cubesProvider(), linePrefix, {
+        fullText,
+        textBeforeCursor,
+      })
 
-      const specs = buildContextualCompletionItems(cubesProvider(), linePrefix)
-      const suggestions = specs.map((spec) => {
-        const isBracketed = spec.insertText.startsWith('[')
+      const suggestions = specs.map((spec, idx) => {
+        const span = computeMdxReplaceRange(
+          linePrefix,
+          word.startColumn,
+          position.column,
+          spec.insertText,
+        )
+        const range = {
+          startLineNumber: position.lineNumber,
+          endLineNumber: position.lineNumber,
+          startColumn: span.startColumn,
+          endColumn: span.endColumn,
+        }
         const kind =
           spec.kind === 'keyword'
             ? monacoApi.languages.CompletionItemKind.Keyword
@@ -2296,20 +2954,52 @@ export function registerMdxLanguage(
                   ? monacoApi.languages.CompletionItemKind.Field
                   : monacoApi.languages.CompletionItemKind.Struct
 
+        const isSnippet =
+          spec.kind === 'function' || spec.insertText.includes('${')
+
         return {
           label: spec.label,
           kind,
           detail: spec.detail,
           insertText: spec.insertText,
-          insertTextRules:
-            spec.kind === 'function'
-              ? monacoApi.languages.CompletionItemInsertTextRule.InsertAsSnippet
-              : undefined,
-          range: isBracketed ? bracketRange : range,
+          sortText: String(idx).padStart(4, '0'),
+          insertTextRules: isSnippet
+            ? monacoApi.languages.CompletionItemInsertTextRule.InsertAsSnippet
+            : undefined,
+          range,
         }
       })
 
       return { suggestions }
+    },
+  })
+
+  monacoApi.languages?.registerSignatureHelpProvider?.('mdx', {
+    signatureHelpTriggerCharacters: ['(', ','],
+    signatureHelpRetriggerCharacters: [','],
+    provideSignatureHelp(model, position) {
+      const textBefore = model.getValueInRange({
+        startLineNumber: 1,
+        startColumn: 1,
+        endLineNumber: position.lineNumber,
+        endColumn: position.column,
+      })
+      const sig = getMdxSignatureHelp(textBefore)
+      if (!sig) return null
+      return {
+        value: {
+          signatures: [
+            {
+              label: sig.label,
+              documentation: sig.documentation,
+              parameters: sig.parameters,
+            },
+          ],
+          activeSignature: 0,
+          activeParameter: sig.activeParameter,
+        },
+        dispose() {},
+      }
     },
   })
 

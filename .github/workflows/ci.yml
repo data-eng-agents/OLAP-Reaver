@@ -68,6 +68,36 @@ jobs:
       - name: Production Vite build
         run: npm run build
 
+  docs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify mdBook structure & internal links
+        run: node scripts/check-docs.mjs
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-docs-cargo-${{ hashFiles('**/Cargo.lock') }}
+      - name: Install pinned mdbook
+        run: cargo install mdbook --version 0.4.40 --locked
+      - name: Build mdBook and rustdoc
+        run: |
+          mdbook build docs
+          cargo doc --workspace --no-deps --exclude rolap-test-harness
+          rm -rf target/book/api
+          cp -R target/doc target/book/api
+
   # Compatibility (enable in Phase 3 with the Step 1.7 ADR outcome):
   # bring up docker/docker-compose.test.yml, run
   # `cargo test -p rolap-test-harness` on PRs to main, upload

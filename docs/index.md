@@ -2,11 +2,26 @@
 
 Welcome to the OlapAssist documentation. This index provides a quick navigation to all documentation resources.
 
+## Unified Documentation Portal (`mdBook` + `rustdoc`)
+
+This repository builds a unified searchable HTML manual (**`mdBook`** from `docs/book.toml` + `docs/src/SUMMARY.md`) paired with generated workspace **`cargo doc` (`rustdoc`)** crate API docs under `target/book/api/`:
+
+```powershell
+# Windows (mdBook + rustdoc via scripts/cargo.ps1)
+powershell -ExecutionPolicy Bypass -File scripts/build-docs.ps1
+
+# Fast cross-platform link & chapter structure check
+node scripts/check-docs.mjs
+```
+
+- **[Portal Table of Contents](src/SUMMARY.md)** — Quick Start, Installation, User Guide, Operations & Governance, Reference, Development
+- **[Documentation Authoring Guide](src/development/docs-workflow.md)** — Rules for keeping `mdBook` and `rustdoc` synced cleanly on every feature change
+
 ## Getting Started
 
-- [Quick Start](#quick-start)
-- [Development Setup](#development-setup)
-- [Running Tests](#running-tests)
+- [Quick Start](src/getting-started/quick-start.md)
+- [Installation & Prerequisites](src/getting-started/installation.md)
+- [Testing & Compatibility](src/development/testing-compatibility.md)
 
 ## Architecture & Design
 

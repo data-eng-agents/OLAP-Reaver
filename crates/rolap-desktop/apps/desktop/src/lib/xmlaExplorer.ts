@@ -28,6 +28,7 @@ export interface XmlaMeasureMetadata {
   expression?: string | null
   offset?: string | null
   semiAdditive?: string | null
+  description?: string | null
 }
 
 export interface XmlaLevelMetadata {
@@ -41,6 +42,7 @@ export interface XmlaLevelMetadata {
   mdxMembersRef: string
   column?: string | null
   timePart?: string | null
+  description?: string | null
 }
 
 export interface XmlaHierarchyMetadata {
@@ -66,6 +68,7 @@ export interface XmlaDimensionMetadata {
   cardinality: number
   defaultHierarchy: string
   visible: boolean
+  description?: string | null
   table?: string | null
   ref?: string | null
   isCalendar?: boolean
@@ -91,6 +94,8 @@ export interface XmlaCubeMetadata {
 
 export interface XmlaCatalogMetadata {
   name: string
+  description?: string | null
+  modifiedDate?: string | null
   cubes: XmlaCubeMetadata[]
 }
 
@@ -115,6 +120,7 @@ export interface XmlaTreeNode {
   catalogName: string
   cubeName?: string
   hidden?: boolean
+  catalog?: XmlaCatalogMetadata
   cube?: XmlaCubeMetadata
   measure?: XmlaMeasureMetadata
   dimension?: XmlaDimensionMetadata
@@ -184,6 +190,7 @@ function mapXmlaAggregatorCode(code: string | undefined): string {
 }
 
 export interface RawXmlaDiscoverBundle {
+  catalogsXml?: string
   cubesXml: string
   measuresXml?: string
   dimensionsXml?: string
@@ -192,17 +199,31 @@ export interface RawXmlaDiscoverBundle {
 }
 
 /**
- * Correlate XMLA MDSCHEMA_* rowset payloads into structured
+ * Correlate XMLA DBSCHEMA_CATALOGS + MDSCHEMA_* rowset payloads into structured
  * `Catalog -> Cube -> Measures & Dimensions -> Hierarchies -> Levels`.
  */
 export function buildXmlaCatalogsFromRowsets(bundle: RawXmlaDiscoverBundle): XmlaCatalogMetadata[] {
+  const catalogRows = parseXmlaRowsetRows(bundle.catalogsXml ?? '')
   const cubeRows = parseXmlaRowsetRows(bundle.cubesXml)
   const measureRows = parseXmlaRowsetRows(bundle.measuresXml ?? '')
   const dimRows = parseXmlaRowsetRows(bundle.dimensionsXml ?? '')
   const hierRows = parseXmlaRowsetRows(bundle.hierarchiesXml ?? '')
   const levelRows = parseXmlaRowsetRows(bundle.levelsXml ?? '')
 
+  const catalogMetaMap = new Map<string, { description: string | null; modifiedDate: string | null }>()
   const catalogsMap = new Map<string, Map<string, XmlaCubeMetadata>>()
+
+  for (const r of catalogRows) {
+    const name = r.CATALOG_NAME
+    if (!name) continue
+    if (!catalogsMap.has(name)) {
+      catalogsMap.set(name, new Map())
+    }
+    catalogMetaMap.set(name, {
+      description: r.DESCRIPTION || null,
+      modifiedDate: r.DATE_MODIFIED || null,
+    })
+  }
 
   const ensureCube = (catalogRaw: string, cubeRaw: string): XmlaCubeMetadata => {
     const catalog = catalogRaw || 'Default'
@@ -252,6 +273,7 @@ export function buildXmlaCatalogsFromRowsets(bundle: RawXmlaDiscoverBundle): Xml
       displayFolder: r.MEASURE_DISPLAY_FOLDER || '',
       formatString: r.DEFAULT_FORMAT_STRING || null,
       visible: (r.MEASURE_IS_VISIBLE ?? 'true').toLowerCase() !== 'false' && r.MEASURE_VISIBILITY !== '2',
+      description: r.DESCRIPTION || null,
     })
   }
 
@@ -275,6 +297,7 @@ export function buildXmlaCatalogsFromRowsets(bundle: RawXmlaDiscoverBundle): Xml
       cardinality: Number(r.DIMENSION_CARDINALITY || 0),
       defaultHierarchy: r.DEFAULT_HIERARCHY || dimUnique,
       visible: (r.DIMENSION_IS_VISIBLE ?? 'true').toLowerCase() !== 'false',
+      description: r.DESCRIPTION || null,
       hierarchies: [],
     }
     cube.dimensions.push(dim)
@@ -348,6 +371,7 @@ export function buildXmlaCatalogsFromRowsets(bundle: RawXmlaDiscoverBundle): Xml
       visible: (r.LEVEL_IS_VISIBLE ?? 'true').toLowerCase() !== 'false',
       isAllLevel: false,
       mdxMembersRef: `${lvlUnique}.Members`,
+      description: r.DESCRIPTION || null,
     })
   }
 
@@ -364,10 +388,15 @@ export function buildXmlaCatalogsFromRowsets(bundle: RawXmlaDiscoverBundle): Xml
     }
   }
 
-  return Array.from(catalogsMap.entries()).map(([name, cubeMap]) => ({
-    name,
-    cubes: Array.from(cubeMap.values()),
-  }))
+  return Array.from(catalogsMap.entries()).map(([name, cubeMap]) => {
+    const meta = catalogMetaMap.get(name)
+    return {
+      name,
+      description: meta?.description ?? null,
+      modifiedDate: meta?.modifiedDate ?? null,
+      cubes: Array.from(cubeMap.values()),
+    }
+  })
 }
 
 /**
@@ -595,6 +624,7 @@ export function buildXmlaTreeNodes(
       label: catalog.name,
       subtitle: `${cubeNodes.length} cube${cubeNodes.length === 1 ? '' : 's'}`,
       catalogName: catalog.name,
+      catalog,
       children: cubeNodes,
     }
   })
@@ -721,3 +751,175 @@ export function buildXmlaNodeMdxPreview(node: XmlaTreeNode): string | null {
   }
   return `SELECT\n  {${colList.join(', ')}} ON COLUMNS\nFROM ${cubeRef}`
 }
+
+export interface XmlaCatalogStats {
+  catalogs: number
+  cubes: number
+  measures: number
+  dimensions: number
+}
+
+export function countXmlaCatalogStats(catalogs: XmlaCatalogMetadata[]): XmlaCatalogStats {
+  let cubes = 0
+  let measures = 0
+  let dimensions = 0
+  for (const cat of catalogs) {
+    cubes += cat.cubes.length
+    for (const c of cat.cubes) {
+      measures += c.measures.length
+      dimensions += c.dimensions.length
+    }
+  }
+  return {
+    catalogs: catalogs.length,
+    cubes,
+    measures,
+    dimensions,
+  }
+}
+
+export interface XmlaVisibleTreeRow {
+  node: XmlaTreeNode
+  depth: number
+  hasChildren: boolean
+  expanded: boolean
+  parentId: string | null
+  setSize: number
+  posInSet: number
+}
+
+/**
+ * Flatten an XMLA tree into currently visible rows with WAI-ARIA metadata
+ * (`aria-level`, `aria-setsize`, `aria-posinset`, and `parentId`).
+ */
+export function flattenXmlaVisibleRows(
+  nodes: XmlaTreeNode[],
+  expandedIds: Set<string>,
+  forceExpand = false,
+): XmlaVisibleTreeRow[] {
+  const rows: XmlaVisibleTreeRow[] = []
+  const walk = (list: XmlaTreeNode[], depth: number, parentId: string | null) => {
+    const setSize = list.length
+    list.forEach((node, idx) => {
+      const hasChildren = node.children.length > 0
+      const expanded = hasChildren && (forceExpand || expandedIds.has(node.id))
+      rows.push({
+        node,
+        depth,
+        hasChildren,
+        expanded,
+        parentId,
+        setSize,
+        posInSet: idx + 1,
+      })
+      if (expanded) {
+        walk(node.children, depth + 1, node.id)
+      }
+    })
+  }
+  walk(nodes, 0, null)
+  return rows
+}
+
+export function findXmlaNodeById(
+  nodes: XmlaTreeNode[],
+  id: string | null | undefined,
+): XmlaTreeNode | null {
+  if (!id) return null
+  for (const n of nodes) {
+    if (n.id === id) return n
+    const child = findXmlaNodeById(n.children, id)
+    if (child) return child
+  }
+  return null
+}
+
+export function findXmlaNodePath(
+  nodes: XmlaTreeNode[],
+  id: string | null | undefined,
+): XmlaTreeNode[] {
+  if (!id) return []
+  for (const n of nodes) {
+    if (n.id === id) return [n]
+    const sub = findXmlaNodePath(n.children, id)
+    if (sub.length > 0) return [n, ...sub]
+  }
+  return []
+}
+
+export type XmlaTreeKeyAction =
+  | { type: 'select'; targetId: string }
+  | { type: 'expand'; targetId: string }
+  | { type: 'collapse'; targetId: string }
+  | { type: 'activate'; targetId: string }
+
+/**
+ * Pure WAI-ARIA Tree View keyboard navigation handler (`ArrowUp`, `ArrowDown`,
+ * `ArrowLeft`, `ArrowRight`, `Home`, `End`, `Enter`, Space).
+ */
+export function getNextXmlaTreeKeyAction(
+  rows: XmlaVisibleTreeRow[],
+  expandedIds: Set<string>,
+  currentId: string | null,
+  key: string,
+  forceExpand = false,
+): XmlaTreeKeyAction | null {
+  if (rows.length === 0) return null
+
+  const currentIdx = currentId ? rows.findIndex((r) => r.node.id === currentId) : -1
+
+  if (key === 'Home') {
+    return { type: 'select', targetId: rows[0].node.id }
+  }
+  if (key === 'End') {
+    return { type: 'select', targetId: rows[rows.length - 1].node.id }
+  }
+  if (key === 'ArrowDown') {
+    if (currentIdx === -1) return { type: 'select', targetId: rows[0].node.id }
+    if (currentIdx + 1 < rows.length) {
+      return { type: 'select', targetId: rows[currentIdx + 1].node.id }
+    }
+    return null
+  }
+  if (key === 'ArrowUp') {
+    if (currentIdx === -1) return { type: 'select', targetId: rows[rows.length - 1].node.id }
+    if (currentIdx > 0) {
+      return { type: 'select', targetId: rows[currentIdx - 1].node.id }
+    }
+    return null
+  }
+
+  if (currentIdx === -1) {
+    return { type: 'select', targetId: rows[0].node.id }
+  }
+
+  const row = rows[currentIdx]
+  const isExpanded = row.hasChildren && (forceExpand || expandedIds.has(row.node.id))
+
+  if (key === 'ArrowRight') {
+    if (row.hasChildren && !isExpanded) {
+      return { type: 'expand', targetId: row.node.id }
+    }
+    if (isExpanded && currentIdx + 1 < rows.length && rows[currentIdx + 1].parentId === row.node.id) {
+      return { type: 'select', targetId: rows[currentIdx + 1].node.id }
+    }
+    return null
+  }
+
+  if (key === 'ArrowLeft') {
+    if (row.hasChildren && isExpanded && !forceExpand) {
+      return { type: 'collapse', targetId: row.node.id }
+    }
+    if (row.parentId) {
+      return { type: 'select', targetId: row.parentId }
+    }
+    return null
+  }
+
+  if (key === 'Enter' || key === ' ') {
+    return { type: 'activate', targetId: row.node.id }
+  }
+
+  return null
+}
+
