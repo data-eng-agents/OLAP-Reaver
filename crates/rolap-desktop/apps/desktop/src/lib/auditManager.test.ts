@@ -85,13 +85,14 @@ test('mapAuditSummary computes cache totals and degrades gracefully on empty pay
   assert.equal(full.cacheHitRate, 80.0)
 })
 
-test('mapActiveQueries extracts running queries safely', () => {
+test('mapActiveQueries extracts running queries safely (both legacy and real InFlightQuery shapes)', () => {
   const list = mapActiveQueries({
     active: [
       {
         request_id: '8f6c2a51-6f0e-4b1d-9f0a-1c2d3e4f5a6b',
         cube: 'Sales',
-        user_id: 'alice',
+        backend: 'clickhouse',
+        mdx_preview: 'SELECT {[Measures].[Unit Sales]} ON 0 FROM [Sales]',
         started_at: '2026-12-01T10:00:00Z',
         elapsed_ms: 1500,
       },
@@ -99,7 +100,40 @@ test('mapActiveQueries extracts running queries safely', () => {
   })
   assert.equal(list.length, 1)
   assert.equal(list[0].requestId, '8f6c2a51-6f0e-4b1d-9f0a-1c2d3e4f5a6b')
+  assert.equal(list[0].backend, 'clickhouse')
+  assert.match(list[0].mdxPreview ?? '', /Unit Sales/)
+  assert.equal(list[0].userId, '')
   assert.equal(list[0].status, 'running')
+})
+
+test('mapAuditSummary parses real rolap-server CacheStatsSnapshot wire format accurately', () => {
+  const real = mapAuditSummary({
+    audit: {
+      total_queries: 10,
+      success_queries: 10,
+      error_queries: 0,
+      cancelled_queries: 0,
+      governor_rejected_queries: 0,
+      total_events: 5,
+      error_events: 0,
+      avg_duration_ms: 12.2,
+    },
+    active_queries: 1,
+    cache: {
+      enabled: true,
+      l0_schema: { entries: 2, hits: 6, misses: 2 },
+      l1_members: { entries: 3, hits: 4, misses: 1 },
+      l2_plans: { entries: 4, hits: 5, misses: 5 },
+      l3_results: { entries: 1, hits: 10, misses: 2 },
+      l3_weighted_bytes: 2048,
+      l3_max_bytes: 67108864,
+      invalidations: 3,
+    },
+  })
+  assert.equal(real.cacheEntries, 10)
+  assert.equal(real.cacheWeightedBytes, 2048)
+  // total hits = 25, total misses = 10 -> 25/35 = 71.4%
+  assert.equal(real.cacheHitRate, 71.4)
 })
 
 test('buildLogCorrelationRoute and parseLogRouteQuery round-trip request_id deep links', () => {

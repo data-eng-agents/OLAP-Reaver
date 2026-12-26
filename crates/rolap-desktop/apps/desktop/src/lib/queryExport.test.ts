@@ -284,3 +284,35 @@ test('buildParquetBytes handles 0-row results cleanly', () => {
   assert.equal(ascii.decode(bytes.subarray(bytes.length - 4)), 'PAR1')
   assert.ok(bytes.length > 16)
 })
+
+test('buildJsonExport and buildParquetBytes preserve exact 64-bit integer precision', () => {
+  const bigStr = '9007199254740993'
+  const bigVal = 9007199254740995n
+  const json = buildJsonExport(
+    [
+      { name: 'id_str', type: 'Int64' },
+      { name: 'id_big', type: 'BigInt' },
+    ],
+    [[bigStr, bigVal]],
+  )
+  assert.deepEqual(JSON.parse(json), [{ id_str: bigStr, id_big: '9007199254740995' }])
+
+  const bytes = buildParquetBytes(
+    [{ name: 'snowflake_id', type: 'BIGINT' }],
+    [[bigStr], [bigVal]],
+  )
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const pageReader = new CompactReader(bytes, 4)
+  pageReader.readStruct((f) => {
+    if (f === 1 || f === 2 || f === 3) pageReader.readZigZagI32()
+    else if (f === 5) {
+      pageReader.readStruct(() => {
+        pageReader.readZigZagI32()
+      })
+    }
+  })
+  const { levels, nextOffset } = decodeRleDefLevels(bytes, pageReader.offset, 2)
+  assert.deepEqual(levels, [1, 1])
+  assert.equal(dv.getBigInt64(nextOffset, true), 9007199254740993n)
+  assert.equal(dv.getBigInt64(nextOffset + 8, true), 9007199254740995n)
+})

@@ -60,6 +60,7 @@ const SECRET_KEYS = [
   'secret_key',
   'authorization',
   'auth',
+  'credentials',
 ]
 
 function makeUuid(): string {

@@ -6,7 +6,13 @@
  * Vite/Vue and `node --test` execute the exact same logic.
  */
 
-import type { ActiveQuery, AuditSummarySnapshot, CacheStatsWire, TierStatsWire } from './auditManager.ts'
+import {
+  normalizeCacheStats,
+  type ActiveQuery,
+  type AuditSummarySnapshot,
+  type CacheStatsWire,
+  type NormalizedCacheStats,
+} from './auditManager.ts'
 
 export const DASHBOARD_KPI_STORAGE_KEY = 'olapreaver.dashboard_kpis.v1'
 export const DASHBOARD_KPI_SCHEMA_VERSION = 1
@@ -282,52 +288,40 @@ export function formatBytes(bytes: number): string {
   return `${formatted} ${units[idx]}`
 }
 
-function tierHitRate(tier: TierStatsWire | undefined): number | null {
-  if (!tier) return null
-  const lookups = (tier.hits ?? 0) + (tier.misses ?? 0)
-  if (lookups > 0) {
-    return Number((((tier.hits ?? 0) / lookups) * 100).toFixed(1))
-  }
-  if (typeof tier.hit_rate === 'number' && tier.hit_rate > 0) {
-    return Number((tier.hit_rate * 100).toFixed(1))
-  }
-  return null
-}
-
-function buildTierBreakdown(cacheStats: CacheStatsWire | null): KpiTierBreakdownItem[] | undefined {
-  if (!cacheStats) return undefined
+function buildTierBreakdown(cache: NormalizedCacheStats | null): KpiTierBreakdownItem[] | undefined {
+  if (!cache) return undefined
   return [
     {
       key: 'L0',
       label: 'Schemas',
-      hitRatePct: tierHitRate(cacheStats.l0_schemas),
-      hits: cacheStats.l0_schemas?.hits ?? 0,
-      misses: cacheStats.l0_schemas?.misses ?? 0,
-      entries: cacheStats.l0_schemas?.entries ?? 0,
+      hitRatePct: cache.l0Schema.hitRatePct,
+      hits: cache.l0Schema.hits,
+      misses: cache.l0Schema.misses,
+      entries: cache.l0Schema.entries,
     },
     {
       key: 'L1',
       label: 'Members',
-      hitRatePct: tierHitRate(cacheStats.l1_members),
-      hits: cacheStats.l1_members?.hits ?? 0,
-      misses: cacheStats.l1_members?.misses ?? 0,
-      entries: cacheStats.l1_members?.entries ?? 0,
+      hitRatePct: cache.l1Members.hitRatePct,
+      hits: cache.l1Members.hits,
+      misses: cache.l1Members.misses,
+      entries: cache.l1Members.entries,
     },
     {
       key: 'L2',
       label: 'Plans',
-      hitRatePct: tierHitRate(cacheStats.l2_plans),
-      hits: cacheStats.l2_plans?.hits ?? 0,
-      misses: cacheStats.l2_plans?.misses ?? 0,
-      entries: cacheStats.l2_plans?.entries ?? 0,
+      hitRatePct: cache.l2Plans.hitRatePct,
+      hits: cache.l2Plans.hits,
+      misses: cache.l2Plans.misses,
+      entries: cache.l2Plans.entries,
     },
     {
       key: 'L3',
       label: 'Results',
-      hitRatePct: tierHitRate(cacheStats.l3_results),
-      hits: cacheStats.l3_results?.hits ?? 0,
-      misses: cacheStats.l3_results?.misses ?? 0,
-      entries: cacheStats.l3_results?.entries ?? 0,
+      hitRatePct: cache.l3Results.hitRatePct,
+      hits: cache.l3Results.hits,
+      misses: cache.l3Results.misses,
+      entries: cache.l3Results.entries,
     },
   ]
 }
@@ -355,16 +349,11 @@ function computeSingleCard(
 
   switch (id) {
     case 'cache_hit_ratio': {
-      const cache = input.cacheStats
-      const hits = cache?.total_hits ?? 0
-      const misses = cache?.total_misses ?? 0
-      const lookups = hits + misses
-      let hitRatePct: number | null = null
-      if (cache && lookups > 0) {
-        hitRatePct = Number(((hits / lookups) * 100).toFixed(1))
-      } else if (cache && typeof cache.overall_hit_rate === 'number' && cache.overall_hit_rate > 0) {
-        hitRatePct = Number((cache.overall_hit_rate * 100).toFixed(1))
-      } else if (input.auditSummary?.cacheHitRate !== null && input.auditSummary?.cacheHitRate !== undefined) {
+      const cache = input.cacheStats ? normalizeCacheStats(input.cacheStats) : null
+      const hits = cache?.totalHits ?? 0
+      const misses = cache?.totalMisses ?? 0
+      let hitRatePct: number | null = cache?.overallHitRatePct ?? null
+      if (hitRatePct === null && input.auditSummary?.cacheHitRate !== null && input.auditSummary?.cacheHitRate !== undefined) {
         hitRatePct = input.auditSummary.cacheHitRate
       }
 
@@ -446,8 +435,9 @@ function computeSingleCard(
     }
 
     case 'l3_result_cache': {
-      const l3 = input.cacheStats?.l3_results
-      if (!l3) {
+      const normalized = input.cacheStats ? normalizeCacheStats(input.cacheStats) : null
+      const hasL3 = Boolean(input.cacheStats?.l3_results)
+      if (!normalized || !hasL3) {
         const entries = input.auditSummary?.cacheEntries ?? 0
         const bytes = formatBytes(input.auditSummary?.cacheWeightedBytes ?? 0)
         return {
@@ -462,9 +452,10 @@ function computeSingleCard(
         }
       }
 
-      const l3Pct = tierHitRate(l3)
-      const bytes = formatBytes(l3.weighted_bytes ?? 0)
-      const entries = l3.entries ?? 0
+      const l3 = normalized.l3Results
+      const l3Pct = l3.hitRatePct
+      const bytes = formatBytes(l3.weightedBytes)
+      const entries = l3.entries
 
       if (l3Pct === null) {
         return {
@@ -562,18 +553,12 @@ function computeSingleCard(
     }
 
     case 'semantic_footprint': {
-      const cache = input.cacheStats
-      const entries = cache
-        ? (cache.l0_schemas?.entries ?? 0) +
-          (cache.l1_members?.entries ?? 0) +
-          (cache.l2_plans?.entries ?? 0) +
-          (cache.l3_results?.entries ?? 0)
+      const normalized = input.cacheStats ? normalizeCacheStats(input.cacheStats) : null
+      const entries = normalized
+        ? normalized.totalEntries
         : (input.auditSummary?.cacheEntries ?? 0)
-      const weightedBytes = cache
-        ? (cache.l0_schemas?.weighted_bytes ?? 0) +
-          (cache.l1_members?.weighted_bytes ?? 0) +
-          (cache.l2_plans?.weighted_bytes ?? 0) +
-          (cache.l3_results?.weighted_bytes ?? 0)
+      const weightedBytes = normalized
+        ? normalized.totalWeightedBytes
         : (input.auditSummary?.cacheWeightedBytes ?? 0)
 
       return {

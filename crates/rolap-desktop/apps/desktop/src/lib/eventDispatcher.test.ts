@@ -9,15 +9,17 @@ import {
 
 test('redactSecrets scrubs labeled credentials while keeping diagnostic fields', () => {
   const masked = redactSecrets(
-    'connect failed host=sr.internal password="my secret!" token=abc123 api_key: secret_xyz',
+    'connect failed host=sr.internal password="my secret!" token=abc123 api_key: secret_xyz credentials=top_secret',
   )
   assert.ok(!masked.includes('my secret!'))
   assert.ok(!masked.includes('abc123'))
   assert.ok(!masked.includes('secret_xyz'))
+  assert.ok(!masked.includes('top_secret'))
   assert.ok(masked.includes('host=sr.internal'))
   assert.ok(masked.includes('password=***'))
   assert.ok(masked.includes('token=***'))
   assert.ok(masked.includes('api_key: ***'))
+  assert.ok(masked.includes('credentials=***'))
 })
 
 test('ClientEventDispatcher maintains newest-first bounded ring buffer and notifies listeners', () => {

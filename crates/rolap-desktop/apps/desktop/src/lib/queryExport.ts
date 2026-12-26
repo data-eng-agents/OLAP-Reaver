@@ -116,11 +116,15 @@ export function buildJsonExport(
     const obj: Record<string, unknown> = {}
     for (let i = 0; i < names.length; i++) {
       const val = row[i]
-      obj[names[i]] = val === undefined ? null : val
+      obj[names[i]] = val === undefined ? null : typeof val === 'bigint' ? val.toString() : val
     }
     return obj
   })
-  return JSON.stringify(records, null, 2)
+  return JSON.stringify(
+    records,
+    (_key, value: unknown) => (typeof value === 'bigint' ? value.toString() : value),
+    2,
+  )
 }
 
 // ── Parquet type inference ───────────────────────────────────────────────────
@@ -151,6 +155,29 @@ function isBooleanHint(typeHint: string): boolean {
 function isStringHint(typeHint: string): boolean {
   const lower = typeHint.toLowerCase()
   return /(string|varchar|char|text|uuid|date|time|timestamp)/.test(lower)
+}
+
+const INT64_MIN = -(1n << 63n)
+const INT64_MAX = (1n << 63n) - 1n
+
+function parseExactInt64(value: unknown): bigint | null {
+  if (typeof value === 'bigint') {
+    return value >= INT64_MIN && value <= INT64_MAX ? value : null
+  }
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) ? BigInt(value) : null
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (!/^-?\d+$/.test(trimmed)) return null
+    try {
+      const parsed = BigInt(trimmed)
+      return parsed >= INT64_MIN && parsed <= INT64_MAX ? parsed : null
+    } catch {
+      return null
+    }
+  }
+  return null
 }
 
 function inferColumnSpec(
@@ -185,6 +212,13 @@ function inferColumnSpec(
     return { name, physicalType: ParquetPhysicalType.BOOLEAN, isUtf8: false }
   }
 
+  if (nonNullValues.every((v) => parseExactInt64(v) !== null && typeof v !== 'string')) {
+    if (!isFloatHint(hint)) {
+      return { name, physicalType: ParquetPhysicalType.INT64, isUtf8: false }
+    }
+    return { name, physicalType: ParquetPhysicalType.DOUBLE, isUtf8: false }
+  }
+
   const allNumbers = nonNullValues.every(
     (v) => typeof v === 'number' && Number.isFinite(v),
   )
@@ -199,21 +233,24 @@ function inferColumnSpec(
     return { name, physicalType: ParquetPhysicalType.DOUBLE, isUtf8: false }
   }
 
-  // Coerce numeric strings only when an explicit numeric column type hint exists
-  // and every non-null value parses cleanly as a finite number.
+  // Coerce numeric strings only when an explicit numeric column type hint exists.
+  // For integer-hinted columns, keep exact signed 64-bit integer precision via BigInt
+  // instead of silently downcasting large IDs (>2^53) to lossy IEEE-754 DOUBLE.
   if (!isStringHint(hint) && (isIntegerHint(hint) || isFloatHint(hint))) {
-    const parsed = nonNullValues.map((v) =>
-      typeof v === 'number'
-        ? v
-        : typeof v === 'string' && v.trim() !== ''
-          ? Number(v)
-          : Number.NaN,
-    )
-    if (parsed.every((n) => Number.isFinite(n))) {
-      if (isIntegerHint(hint) && parsed.every((n) => Number.isSafeInteger(n))) {
-        return { name, physicalType: ParquetPhysicalType.INT64, isUtf8: false }
+    if (isIntegerHint(hint) && nonNullValues.every((v) => parseExactInt64(v) !== null)) {
+      return { name, physicalType: ParquetPhysicalType.INT64, isUtf8: false }
+    }
+    if (isFloatHint(hint)) {
+      const parsed = nonNullValues.map((v) =>
+        typeof v === 'number'
+          ? v
+          : typeof v === 'string' && v.trim() !== ''
+            ? Number(v)
+            : Number.NaN,
+      )
+      if (parsed.every((n) => Number.isFinite(n))) {
+        return { name, physicalType: ParquetPhysicalType.DOUBLE, isUtf8: false }
       }
-      return { name, physicalType: ParquetPhysicalType.DOUBLE, isUtf8: false }
     }
   }
 
@@ -427,8 +464,13 @@ function encodePlainValues(
         break
       }
       case ParquetPhysicalType.INT64: {
-        const num = typeof raw === 'number' ? raw : Number(raw)
-        valuesWriter.writeInt64LE(BigInt(Math.trunc(num)))
+        const exact = parseExactInt64(raw)
+        if (exact !== null) {
+          valuesWriter.writeInt64LE(exact)
+        } else {
+          const num = typeof raw === 'number' ? raw : Number(raw)
+          valuesWriter.writeInt64LE(BigInt(Math.trunc(num)))
+        }
         break
       }
       case ParquetPhysicalType.DOUBLE: {

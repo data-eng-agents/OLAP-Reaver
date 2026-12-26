@@ -51,20 +51,54 @@ export interface SystemEventPage {
 
 export interface TierStatsWire {
   entries: number
-  weighted_bytes: number
   hits: number
   misses: number
-  hit_rate: number
+  /** Legacy/optional per-tier fields accepted for backward compatibility. */
+  weighted_bytes?: number
+  hit_rate?: number
 }
 
+/**
+ * Matches `rolap_cache::CacheStatsSnapshot` emitted by `GET /cache/stats`
+ * and embedded under `cache` in `GET /logs/summary`. Also accepts the older
+ * pluralized `l0_schemas` / pre-summed fields during transition.
+ */
 export interface CacheStatsWire {
-  l0_schemas: TierStatsWire
-  l1_members: TierStatsWire
-  l2_plans: TierStatsWire
-  l3_results: TierStatsWire
-  total_hits: number
-  total_misses: number
-  overall_hit_rate: number
+  enabled?: boolean
+  l0_schema?: TierStatsWire
+  l0_schemas?: TierStatsWire
+  l1_members?: TierStatsWire
+  l2_plans?: TierStatsWire
+  l3_results?: TierStatsWire
+  l3_weighted_bytes?: number
+  l3_max_bytes?: number
+  invalidations?: number
+  total_hits?: number
+  total_misses?: number
+  overall_hit_rate?: number
+}
+
+export interface NormalizedCacheTier {
+  entries: number
+  hits: number
+  misses: number
+  weightedBytes: number
+  hitRatePct: number | null
+}
+
+export interface NormalizedCacheStats {
+  enabled: boolean
+  l0Schema: NormalizedCacheTier
+  l1Members: NormalizedCacheTier
+  l2Plans: NormalizedCacheTier
+  l3Results: NormalizedCacheTier
+  totalEntries: number
+  totalHits: number
+  totalMisses: number
+  overallHitRatePct: number | null
+  totalWeightedBytes: number
+  l3MaxBytes: number | null
+  invalidations: number
 }
 
 export interface AuditSummaryWire {
@@ -98,7 +132,9 @@ export interface AuditSummarySnapshot {
 export interface ActiveQueryWire {
   request_id: string
   cube: string
-  user_id: string
+  backend?: string | null
+  mdx_preview?: string | null
+  user_id?: string | null
   started_at: string
   elapsed_ms: number
   status?: string
@@ -107,6 +143,8 @@ export interface ActiveQueryWire {
 export interface ActiveQuery {
   requestId: string
   cube: string
+  backend: string | null
+  mdxPreview: string | null
   userId: string
   startedAt: string
   elapsedMs: number
@@ -196,19 +234,75 @@ export function mapSystemEventPage(w: SystemEventPageWire): SystemEventPage {
   }
 }
 
-export function mapAuditSummary(w: AuditSummaryWire): AuditSummarySnapshot {
-  const audit = w.audit ?? {}
-  const cache = w.cache ?? {}
-  const tiers = [cache.l0_schemas, cache.l1_members, cache.l2_plans, cache.l3_results]
-  const cacheEntries = tiers.reduce((acc, t) => acc + (t?.entries ?? 0), 0)
-  const cacheWeightedBytes = tiers.reduce((acc, t) => acc + (t?.weighted_bytes ?? 0), 0)
-  const totalLookups = (cache.total_hits ?? 0) + (cache.total_misses ?? 0)
-  const cacheHitRate =
+function normalizeTier(tier: TierStatsWire | undefined, weightedOverride?: number): NormalizedCacheTier {
+  const entries = tier?.entries ?? 0
+  const hits = tier?.hits ?? 0
+  const misses = tier?.misses ?? 0
+  const lookups = hits + misses
+  const hitRatePct =
+    lookups > 0
+      ? Number(((hits / lookups) * 100).toFixed(1))
+      : typeof tier?.hit_rate === 'number' && tier.hit_rate > 0
+        ? Number((tier.hit_rate * 100).toFixed(1))
+        : null
+  const weightedBytes =
+    typeof weightedOverride === 'number' && Number.isFinite(weightedOverride)
+      ? weightedOverride
+      : (tier?.weighted_bytes ?? 0)
+  return { entries, hits, misses, weightedBytes, hitRatePct }
+}
+
+/**
+ * Normalize either the canonical `rolap-server` `CacheStatsSnapshot`
+ * (`l0_schema`, `l3_weighted_bytes`, `l3_max_bytes`, no pre-summed totals)
+ * or the legacy pluralized shape (`l0_schemas`, per-tier `weighted_bytes`,
+ * `total_hits`, `total_misses`, `overall_hit_rate`).
+ */
+export function normalizeCacheStats(raw?: Partial<CacheStatsWire> | null): NormalizedCacheStats {
+  const cache = raw ?? {}
+  const l0Schema = normalizeTier(cache.l0_schema ?? cache.l0_schemas)
+  const l1Members = normalizeTier(cache.l1_members)
+  const l2Plans = normalizeTier(cache.l2_plans)
+  const l3Results = normalizeTier(
+    cache.l3_results,
+    typeof cache.l3_weighted_bytes === 'number' ? cache.l3_weighted_bytes : undefined,
+  )
+
+  const tiers = [l0Schema, l1Members, l2Plans, l3Results]
+  const totalEntries = tiers.reduce((acc, t) => acc + t.entries, 0)
+  const summedHits = tiers.reduce((acc, t) => acc + t.hits, 0)
+  const summedMisses = tiers.reduce((acc, t) => acc + t.misses, 0)
+  const totalHits = typeof cache.total_hits === 'number' ? cache.total_hits : summedHits
+  const totalMisses = typeof cache.total_misses === 'number' ? cache.total_misses : summedMisses
+  const totalLookups = totalHits + totalMisses
+  const overallHitRatePct =
     totalLookups > 0
-      ? Number((((cache.total_hits ?? 0) / totalLookups) * 100).toFixed(1))
+      ? Number(((totalHits / totalLookups) * 100).toFixed(1))
       : typeof cache.overall_hit_rate === 'number' && cache.overall_hit_rate > 0
         ? Number((cache.overall_hit_rate * 100).toFixed(1))
         : null
+
+  const totalWeightedBytes = tiers.reduce((acc, t) => acc + t.weightedBytes, 0)
+
+  return {
+    enabled: cache.enabled ?? true,
+    l0Schema,
+    l1Members,
+    l2Plans,
+    l3Results,
+    totalEntries,
+    totalHits,
+    totalMisses,
+    overallHitRatePct,
+    totalWeightedBytes,
+    l3MaxBytes: typeof cache.l3_max_bytes === 'number' ? cache.l3_max_bytes : null,
+    invalidations: cache.invalidations ?? 0,
+  }
+}
+
+export function mapAuditSummary(w: AuditSummaryWire): AuditSummarySnapshot {
+  const audit = w.audit ?? {}
+  const cache = normalizeCacheStats(w.cache)
 
   return {
     totalQueries: audit.total_queries ?? 0,
@@ -224,9 +318,9 @@ export function mapAuditSummary(w: AuditSummaryWire): AuditSummarySnapshot {
         ? Math.round(audit.avg_duration_ms)
         : null,
     activeQueries: w.active_queries ?? 0,
-    cacheHitRate,
-    cacheEntries,
-    cacheWeightedBytes,
+    cacheHitRate: cache.overallHitRatePct,
+    cacheEntries: cache.totalEntries,
+    cacheWeightedBytes: cache.totalWeightedBytes,
   }
 }
 
@@ -234,6 +328,8 @@ export function mapActiveQueries(wire: { active?: ActiveQueryWire[] | null }): A
   return (wire.active ?? []).map((q) => ({
     requestId: q.request_id ?? '',
     cube: q.cube ?? '',
+    backend: q.backend ?? null,
+    mdxPreview: q.mdx_preview ?? null,
     userId: q.user_id ?? '',
     startedAt: q.started_at ?? '',
     elapsedMs: q.elapsed_ms ?? 0,

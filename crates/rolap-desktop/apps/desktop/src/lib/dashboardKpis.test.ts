@@ -55,6 +55,8 @@ const SAMPLE_ACTIVE: ActiveQuery[] = [
   {
     requestId: 'req-1',
     cube: 'Sales',
+    backend: 'clickhouse',
+    mdxPreview: 'SELECT {[Measures].[Unit Sales]} ON 0 FROM [Sales]',
     userId: 'analyst',
     startedAt: '2026-12-17T01:00:00Z',
     elapsedMs: 1450,
@@ -63,6 +65,8 @@ const SAMPLE_ACTIVE: ActiveQuery[] = [
   {
     requestId: 'req-2',
     cube: 'Inventory',
+    backend: 'clickhouse',
+    mdxPreview: 'SELECT {[Measures].[Warehouse Cost]} ON 0 FROM [Inventory]',
     userId: 'analyst',
     startedAt: '2026-12-17T01:00:01Z',
     elapsedMs: 320,
@@ -262,4 +266,37 @@ test('formatBytes formats byte sizes concisely', () => {
   assert.equal(formatBytes(512), '512 B')
   assert.equal(formatBytes(1536), '1.5 KB')
   assert.equal(formatBytes(15 * 1024 * 1024), '15 MB')
+})
+
+test('computeDashboardKpiCards handles real rolap-server CacheStatsSnapshot payload', () => {
+  const cards = computeDashboardKpiCards({
+    connected: true,
+    cacheStats: {
+      enabled: true,
+      l0_schema: { entries: 2, hits: 6, misses: 2 },
+      l1_members: { entries: 3, hits: 4, misses: 1 },
+      l2_plans: { entries: 4, hits: 5, misses: 5 },
+      l3_results: { entries: 1, hits: 10, misses: 2 },
+      l3_weighted_bytes: 2048,
+      l3_max_bytes: 67108864,
+      invalidations: 1,
+    },
+    auditSummary: SAMPLE_AUDIT,
+    activeQueries: [],
+    cubeCount: 2,
+    databaseCount: 1,
+    prefs: {
+      ...defaultDashboardKpiPrefs(),
+      visibleIds: ['cache_hit_ratio', 'l3_result_cache', 'semantic_footprint'],
+    },
+  })
+  const hitCard = cards.find((c) => c.id === 'cache_hit_ratio')!
+  assert.equal(hitCard.value, '71.4')
+  assert.equal(hitCard.status, 'ok')
+  assert.equal(hitCard.tierBreakdown?.[0].hitRatePct, 75)
+  const l3Card = cards.find((c) => c.id === 'l3_result_cache')!
+  assert.equal(l3Card.value, '83.3')
+  assert.match(l3Card.subtitle, /1 entry · 2\.0 KB/)
+  const footprint = cards.find((c) => c.id === 'semantic_footprint')!
+  assert.match(footprint.subtitle, /10 cached · 2\.0 KB/)
 })
