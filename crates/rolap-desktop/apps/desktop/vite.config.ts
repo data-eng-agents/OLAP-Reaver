@@ -37,5 +37,28 @@ export default {
     target: process.env.TAURI_ENV_PLATFORM === 'windows' ? 'chrome105' : 'safari13',
     minify: !process.env.TAURI_ENV_DEBUG ? 'esbuild' : false,
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined
+          if (id.includes('monaco-editor')) return 'vendor-monaco'
+          if (id.includes('@vue-flow')) return 'vendor-vue-flow'
+          if (id.includes('@tanstack')) return 'vendor-tanstack'
+          if (
+            id.includes('/vue/') ||
+            id.includes('/@vue/') ||
+            id.includes('/vue-router/') ||
+            id.includes('/pinia/') ||
+            id.includes('/vue-i18n/')
+          ) {
+            return 'vendor-vue'
+          }
+          if (id.includes('reka-ui') || id.includes('@lucide/vue') || id.includes('lucide')) {
+            return 'vendor-ui'
+          }
+          return undefined
+        },
+      },
+    },
   },
 } satisfies UserConfig

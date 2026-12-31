@@ -74,13 +74,22 @@ so a unit that substitutes an empty variable falls through instead of failing.
 | `--db-path` | `ROLAP_DB_PATH` | `db_path` | `rolap.db` in the working directory |
 | `--log-dir` | `ROLAP_LOG_DIR` | `log_dir` | `/var/log/rolap`, `%ProgramData%\rolap\logs` |
 | `--schema` | `ROLAP_SCHEMA` | `schema` | `schemas/examples/foodmart_cube.yaml` (**not** usable by a service) |
+| `--pgwire-bind` | `ROLAP_PGWIRE_BIND` | `pgwire_bind` | disabled (loopback-or-TLS policy applies) |
+| `--flight-bind` | `ROLAP_FLIGHT_BIND` | `flight_bind` | disabled (loopback-or-TLS policy applies) |
+| — | `ROLAP_FLIGHT_ENABLED` | `flight_enabled` | `true` when `flight_bind` is set |
+| — | `ROLAP_XMLA_TABULAR_ENABLED` | `tabular_enabled` | `true` |
 
 Keys the server reads but that are **not** in `rolap.toml`, because they are
 secrets or per-host connection data - put them in the service environment:
 
 | Variable | Meaning |
 |---|---|
-| `ROLAP_USERNAME`, `ROLAP_PASSWORD` | HTTP Basic credentials for `/xmla` and the control plane. Both required, or every route is 503. |
+| `ROLAP_USERNAME`, `ROLAP_PASSWORD` | Legacy HTTP Basic credentials for `/xmla` and the control plane. Required unless `ROLAP_USERS_JSON`, `[[users]]`, `ROLAP_JWT_SECRET`, or OIDC is configured; otherwise every route answers `503`. |
+| `ROLAP_USERS_JSON` | Optional JSON array of multi-user principals (`username`, `password`/`password_ref`/`password_sha256`, `allowed_roles`, `default_role`, `is_admin`, `attributes`); equivalent file block is `[[users]]`. |
+| `ROLAP_JWT_SECRET` | Optional shared secret enabling HS256 Bearer JWT authentication on the server. |
+| `ROLAP_OIDC_ISSUER`, `ROLAP_OIDC_JWKS_URL`, `ROLAP_OIDC_AUDIENCE`, `ROLAP_OIDC_USERNAME_CLAIM`, `ROLAP_OIDC_ROLES_CLAIM`, `ROLAP_OIDC_DEFAULT_ROLE`, `ROLAP_OIDC_ADMIN_ROLE`, `ROLAP_OIDC_JWKS_JSON`, `ROLAP_OIDC_JWKS_CACHE_TTL_SECS` | Optional OIDC / JWKS settings (also configurable under `[oidc]` in `rolap.toml`). |
+| `ROLAP_TRUSTED_SERVICE_PRINCIPALS` | Comma-separated service accounts allowed to impersonate XMLA `EffectiveUserName` (also `trusted_service_principals` in `rolap.toml`). |
+| `ROLAP_ALLOW_UNRESTRICTED_ADMIN` | Explicit opt-in (`1`) allowing unrestricted admin elevation for legacy single-user setups; leave unset in multi-user deployments. |
 | `ROLAP_CLICKHOUSE_ENDPOINT` | `host:port` of the native endpoint. **Use `127.0.0.1`, never `localhost`** on Windows: `localhost` resolves to `::1` first and the native driver fails with `os error 10060` (ADR-0010). |
 | `ROLAP_CLICKHOUSE_USER`, `ROLAP_CLICKHOUSE_PASSWORD`, `ROLAP_CLICKHOUSE_DATABASE` | Analytics database and its credentials. |
 | `ROLAP_MAX_EXECUTION_SECS`, `ROLAP_MAX_CROSSJOIN_CARDINALITY` | Governor limits; invalid values warn and fall back. |
@@ -256,7 +265,9 @@ tls_key  = "/etc/rolap/tls/server.key"
 
 `bind_policy` allows exactly four of the five combinations in SPEC §2.3 and
 refuses the rest with one message naming the address, both variables and the
-loopback alternative. Both or neither: half a pair fails startup.
+loopback alternative. Both or neither: half a pair fails startup. The exact
+same `bind_policy` check is applied to `ROLAP_PGWIRE_BIND` and
+`ROLAP_FLIGHT_BIND` whenever those listeners are enabled (`runtime.rs`).
 
 ALPN advertises **HTTP/1.1 only**. Excel/MSOLAP and Power BI connect over
 HTTP/1.1, and restricting ALPN means a client cannot negotiate h2 and then find
@@ -410,7 +421,14 @@ are answered before you look for anything else.
 
 ## 10. Non-goals (SPEC §7)
 
-No gRPC/Arrow Flight, no OIDC/JWT/mTLS enrollment (MSOLAP sends HTTP Basic and
-nothing else), no second admin port, no WebSocket/SSE log tailing, and no reading
+No second admin port, no automatic mTLS certificate enrollment, and no reading
 server logs over a shared filesystem or a remote shell. The manager reaches the
 server's logs over the same authenticated HTTP control plane as everything else.
+
+> **Note on current scope:** Optional PostgreSQL wire v3 (`ROLAP_PGWIRE_BIND`),
+> Arrow Flight SQL (`ROLAP_FLIGHT_BIND` / `ROLAP_FLIGHT_ENABLED`), multi-user
+> Basic (`ROLAP_USERS_JSON` / `[[users]]`), HS256 JWT (`ROLAP_JWT_SECRET`), and
+> OIDC JWKS (`ROLAP_OIDC_*`) are now implemented in `rolap-server` and share the
+> same loopback-or-TLS `bind_policy`. See
+> [`docs/src/operations/security-rls-auth.md`](src/operations/security-rls-auth.md)
+> for current hardening status and open items pending the host Rust pass.

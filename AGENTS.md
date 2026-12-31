@@ -302,17 +302,20 @@ Rules:
    (The root Phase 3 pair was archived on 2026-11-09 as
    `plans/archive/PLAN.md`/`SPEC.md`; its remaining work lives in `Task-List.md`.)
 
-## Mandatory 6-Stage Feature Delivery Flow
+## Mandatory 7-Stage Feature Delivery Flow
 
 Every new feature or major enhancement in **OLAP Reaver** (`rolap-server` /
-`rolap-desktop`) must follow this exact 6-stage engineering sequence in order.
-Never write feature implementation code before Stages 1–5 are documented in the
+`rolap-desktop`) must follow this exact 7-stage engineering sequence in order.
+Never write feature implementation code before Stages 1–6 are documented in the
 task's spec file:
 
 ```text
-  [1. UI/UX Design] ──▶ [2. DB & Persistence Design] ──▶ [3. Central Event Dispatcher & Audit Log]
+  [1. UI/UX Design] ──▶ [2. DB & Persistence Design] ──▶ [3. Central Event Center & Audit Log]
                                                                           │
-  [6. Implementation & Verification] ◀── [5. PLAN/SPEC in plans/] ◀───────┴── [4. Test Design]
+    [5. Pricing, Edition, Landing & Docs Check] ◀──── [4. Test Design] ◀──┘
+                        │
+                        ▼
+    [6. PLAN/SPEC in plans/tasks/] ──▶ [7. Implementation, Copy/Pricing Sync & Verification]
 ```
 
 ### Stage 1 — UI/UX Design (mandatory for every user-facing feature)
@@ -365,7 +368,7 @@ Specify every durable or cached storage touchpoint before writing code:
    config fields, state **"No new DB tables or config schema changes"**
    explicitly with rationale in the spec.
 
-### Stage 3 — Central Event Dispatcher & Audit Log Dispatch
+### Stage 3 — Central Event Center & Audit Log Dispatch
 
 Every meaningful user action and backend command must dispatch structured events
 through the central observability pipeline (`ADR-0022`):
@@ -402,23 +405,48 @@ Design the complete verification matrix before implementation:
    `playwright.no-webserver.config.ts`) and MDX/DAX corpus cases
    (`test-workspace/tests/{mdx,dax}/` + `rolap-test-harness`).
 
-### Stage 5 — PLAN / SPEC in `plans/` & `Task-List.md`
+### Stage 5 — Pricing, Edition, Landing & Docs Check (mandatory before coding)
+
+Every task spec must explicitly complete all four items below before entering
+Stage 6/7:
+
+1. **Edition & Free/Paid Gate:** Classify the feature as **Community** / **Pro** /
+   **Enterprise** (+ corresponding Rust `Feature` enum variant in `rolap-license`
+   if gated), explicitly verifying that **core local reading and all
+   safety/redaction controls remain Free**.
+2. **Pricing & Plans Sync:** State exact changes (or `"No pricing/plan change"`)
+   for `plans/10`, `planMatrix.ts`, `PlansMatrixPage.vue` (currently
+   `crates/rolap-desktop/apps/desktop/src/pages/Plans.vue` / `src/lib/licensing.ts`),
+   and `docs/book/src/licensing/editions.md` (currently
+   [`docs/src/operations/licensing.md`](docs/src/operations/licensing.md) in this repo).
+3. **Landing Page & `README.md` Impact (Honesty-Gated):** Specify updates to
+   `LandingPage.vue` (currently `crates/rolap-desktop/apps/desktop/src/pages/Index.vue`),
+   `README.md`, and `shared/file-formats.json` (if present) — **applied only when
+   the runtime feature actually ships** (never advertise unshipped capabilities).
+4. **Docs Sync Map:** List exact `docs/book/src/` / `docs/src/` chapters,
+   keyboard shortcuts, error codes (`crate::fault::Fault`), and `changelog.md`
+   ([`docs/src/development/changelog.md`](docs/src/development/changelog.md) &
+   `CHANGELOG.md`) updates to apply in Stage 7.
+
+### Stage 6 — PLAN / SPEC in `plans/tasks/` & `Task-List.md`
 
 - Author `plans/tasks/<TASK-ID>-<slug>.md` (or `plans/<TASK>-PLAN.md` +
-  `plans/<TASK>-SPEC.md` for phase-level work) capturing Stages 1–4 plus Goal,
+  `plans/<TASK>-SPEC.md` for phase-level work) capturing Stages 1–5 plus Goal,
   Scope, Out of Scope, Acceptance, and Risks.
 - Register the task and link its spec in [`Task-List.md`](Task-List.md) before
   writing feature code.
 
-### Stage 6 — Implementation & Full Verification
+### Stage 7 — Implementation, Copy/Pricing Sync & Verification
 
 - Implement backend migrations/commands, central event wiring, pure logic, Vue
-  components, and tests strictly matching the spec; update the spec and
-  `Task-List.md` in the same change if any contract evolves.
+  components, tests, and Stage 5 copy/pricing/landing/docs updates strictly
+  matching the spec (keeping landing/README changes honesty-gated to shipped
+  runtime behavior). Update the spec and `Task-List.md` in the same change if
+  any contract evolves.
 - Pass all gates listed in [`Task-List.md` § Gate for any task marked done](Task-List.md#gate-for-any-task-marked-done):
-  `npm test`, `bun run --filter=@rolap/desktop typecheck`, `npm run build`,
-  Playwright `playwright.no-webserver.config.ts`, and `scripts/cargo.ps1` / CI
-  (`fmt`, `clippy`, `cargo test --workspace`).
+  `npm test`, `npm run lint` (`vue-tsc`), `npm run build`,
+  `node scripts/check-docs.mjs`, Playwright `playwright.no-webserver.config.ts`,
+  and `scripts/cargo.ps1` / CI (`fmt`, `clippy`, `cargo test --workspace`).
 
 ### UI/UX Design-First Rule (summary — enforced by Stage 1 above)
 

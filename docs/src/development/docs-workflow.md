@@ -2,13 +2,15 @@
 
 OLAP Reaver maintains a single unified documentation portal built from `docs/book.toml` (`mdBook`) and workspace Rust doc comments (`cargo doc` / `rustdoc`).
 
-## Mandatory Doc-Sync Rule (`AGENTS.md`)
+## Mandatory 7-Stage Doc & Pricing Sync Rule (`AGENTS.md`)
 
-Whenever you add, change, or deprecate a user-facing feature, CLI command, API type, configuration option, XMLA capability, or keyboard shortcut:
+Whenever you add, change, or deprecate a user-facing feature, CLI command, API type, configuration option, XMLA capability, or keyboard shortcut (following the **Mandatory 7-Stage Feature Delivery Flow** in `AGENTS.md` Stage 5):
 
-1. **Update `docs/src/` (`mdBook`):** Update the relevant chapter (and register new chapters in `docs/src/SUMMARY.md`).
-2. **Update Rust Doc Comments (`///` / `//!`):** Keep public crate/module/function rustdoc comments synchronized so `cargo doc` stays accurate with zero warnings (`RUSTDOCFLAGS="-D warnings"`).
-3. **Update Task Specs & `Task-List.md`:** Keep `plans/tasks/<TASK-ID>-*.md` aligned with implementation reality.
+1. **Edition & Pricing Check:** Classify the feature (`Community` / `Pro` / `Enterprise`), keep core local reading and safety/redaction controls free, and keep licensing docs (`docs/src/operations/licensing.md` / `src/pages/Plans.vue`) in sync.
+2. **Honesty-Gated Landing & `README.md`:** Update `README.md` and landing copy only once the runtime feature actually ships.
+3. **Update `docs/src/` (`mdBook`):** Update the relevant chapter, shortcuts, error codes, and `development/changelog.md` (and register new chapters in `docs/src/SUMMARY.md`).
+4. **Update Rust Doc Comments (`///` / `//!`):** Keep public crate/module/function rustdoc comments synchronized so `cargo doc` stays accurate with zero warnings (`RUSTDOCFLAGS="-D warnings"`).
+5. **Update Task Specs & `Task-List.md`:** Keep `plans/tasks/<TASK-ID>-*.md` aligned with implementation reality.
 
 ## Local Authoring Commands
 

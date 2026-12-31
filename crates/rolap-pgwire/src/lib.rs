@@ -348,6 +348,7 @@ impl<'a> CubeSqlTranslator<'a> {
 
         None
     }
+}
 
 impl<'a> CubeSqlTranslator<'a> {
     fn resolve_cube_owned(&self, table_ref: &str) -> Result<(String, Arc<SemanticModel>, String), PgError> {

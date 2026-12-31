@@ -1,6 +1,15 @@
 # Individual Task Specs (`plans/tasks/`)
 
-Per [`AGENTS.md`](../../AGENTS.md) (§ *Task list and plan/spec rule* & § *Mandatory 6-Stage Feature Delivery Flow*), every individual feature or major task must have a spec here **before implementation begins** and be linked from [`Task-List.md`](../../Task-List.md).
+Per [`AGENTS.md`](../../AGENTS.md) (§ *Task list and plan/spec rule* & § *Mandatory 7-Stage Feature Delivery Flow*), every individual feature or major task must have a spec here **before implementation begins** and be linked from [`Task-List.md`](../../Task-List.md).
+
+```text
+[1. UI/UX Design] ──▶ [2. DB & Persistence Design] ──▶ [3. Central Event Center & Audit Log]
+                                                                          │
+  [5. Pricing, Edition, Landing & Docs Check] ◀──── [4. Test Design] ◀────┘
+                      │
+                      ▼
+  [6. PLAN/SPEC in plans/tasks/] ──▶ [7. Implementation, Copy/Pricing Sync & Verification]
+```
 
 - Active specs live at `plans/tasks/<TASK-ID>-<slug>.md`.
 - Completed specs move to `plans/tasks/archive/<TASK-ID>-<slug>.md` (never delete them; update links in `AGENTS.md`, `docs/ARCHITECTURE.md`, `README.md`, and `Task-List.md`).
@@ -41,7 +50,7 @@ What user problem or architectural requirement this solves.
 - `OlapAssist.yaml` / OS keychain / browser `localStorage` fallback key & schema.
 - Privacy, secret redaction, and `ADR-0001` RLS invariants.
 
-## Stage 3 — Central Event Dispatcher & Audit Log Dispatch
+## Stage 3 — Central Event Center & Audit Log Dispatch
 - Frontend `OlapEventType` events (`src/lib/events.ts::emitWorkspaceEvent`) & `ClientEventDispatcher`.
 - Backend `EventDispatcher::dispatch_and_persist` (`SystemEvent` / `query_log`).
 - Redaction & noise control.
@@ -52,8 +61,18 @@ What user problem or architectural requirement this solves.
 - UI, semantic token (`T-UNIT-04`), & accessibility checks
 - Playwright / compatibility corpus journeys
 
-## Acceptance Criteria & Risks
+## Stage 5 — Pricing, Edition, Landing & Docs Check
+- **Edition & Free/Paid Gate:** `Community` | `Pro` | `Enterprise` (+ Rust `Feature` enum if gated); confirm core local reading & all safety/redaction controls remain Free.
+- **Pricing & Plans Sync:** Exact changes (or `"No pricing/plan change"`) for `plans/10`, `planMatrix.ts`, `PlansMatrixPage.vue` (repo path: `src/pages/Plans.vue`), and `docs/book/src/licensing/editions.md` (repo path: `docs/src/operations/licensing.md`).
+- **Landing Page & `README.md` Impact (Honesty-Gated):** Updates to `LandingPage.vue` (repo path: `src/pages/Index.vue`), `README.md`, and `shared/file-formats.json` — apply only when the runtime feature actually ships.
+- **Docs Sync Map:** Exact `docs/book/src/` / `docs/src/` chapters, keyboard shortcuts, error codes (`Fault`), and `changelog.md` updates for Stage 7.
+
+## Stage 6 — Acceptance Criteria & Risks
 - Exact verification commands and known risks/mitigations.
+- Registered in `Task-List.md`.
+
+## Stage 7 — Implementation, Copy/Pricing Sync & Verification Notes
+- Summary of implemented changes, honesty-gated copy/docs sync performed, and executed verification output.
 ```
 
 ---
@@ -74,3 +93,6 @@ What user problem or architectural requirement this solves.
 | `T-XMLA-TREE-01` | [`T-XMLA-TREE-01-explorer-tree-view.md`](T-XMLA-TREE-01-explorer-tree-view.md) | `[~]` |
 | `T-XMLA-ENDPOINTS-MGR-01` | [`T-XMLA-ENDPOINTS-MGR-01-endpoint-manager-tab.md`](T-XMLA-ENDPOINTS-MGR-01-endpoint-manager-tab.md) | `[~]` |
 | `T-DOCS-MDBOOK-01` | [`T-DOCS-MDBOOK-01-rust-doc-generator.md`](T-DOCS-MDBOOK-01-rust-doc-generator.md) | `[~]` |
+| `T-QUERY-EXPORT-MENU-01` | [`T-QUERY-EXPORT-MENU-01-results-export-dropdown.md`](T-QUERY-EXPORT-MENU-01-results-export-dropdown.md) | `[~]` |
+| `T-DASHBOARD-KPI-01` | [`T-DASHBOARD-KPI-01-customizable-kpi-cards.md`](T-DASHBOARD-KPI-01-customizable-kpi-cards.md) | `[~]` |
+| `T-DESKTOP-HYGIENE-01` | [`T-DESKTOP-HYGIENE-01-bundle-deps-cleanup.md`](T-DESKTOP-HYGIENE-01-bundle-deps-cleanup.md) | `[~]` |
